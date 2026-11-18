@@ -315,8 +315,14 @@ fn make(py: Python<'_>, sup: Py<PyAny>, library: &str, models: Option<PathBuf>) 
 #[pyfunction]
 #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
 fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: PathBuf) -> PyResult<PyLibrary> {
-    let cfg = ccfg(sup.bind(py));
-    let inner = jl_skills::make_generic::<PyRoutine>(&cfg, &models_dir).map_err(|e| lib_err(&e))?;
+    let mut cfg = ccfg(sup.bind(py));
+    // The task id only selects a task module from the linked registry (`jl-tasks/*`); the generic skills never branch
+    // on it, and a task with no module gets the full generic set.
+    if let Ok(task) = sup.bind(py).getattr("task").and_then(|t| t.extract::<String>()) {
+        cfg.insert("task".to_owned(), serde_json::Value::String(task));
+    }
+    let modules = vec![jl_task_p4a::module()];
+    let inner = jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, modules).map_err(|e| lib_err(&e))?;
     let version = inner.version().to_owned();
     Ok(PyLibrary {
         inner: Mutex::new(inner),
