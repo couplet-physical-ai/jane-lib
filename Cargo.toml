@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-py"]
-default-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a"]
+members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-py"]
+default-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,14 +20,13 @@ jl-core = { path = "jl-core" }
 jl-skills = { path = "jl-skills" }
 jl-r1 = { path = "jl-r1" }
 jl-task-p4a = { path = "jl-tasks/p4a" }
+jl-tasks = { path = "jl-tasks/registry" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
 faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 nalgebra = { version = "0.35", default-features = false, features = ["std"] }
-candle-core = { version = "0.11", default-features = false }
-candle-nn = { version = "0.11", default-features = false }
 safetensors = "0.8"
 rayon = "1"
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
@@ -77,7 +76,7 @@ rc_mutex = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 # Allowed, with the reason:
-# - multiple_crate_versions: candle / pyo3 pull transitive duplicates (e.g. two `syn` or `rand` majors) that this
+# - multiple_crate_versions: faer / pyo3 / nalgebra pull transitive duplicates (e.g. two `syn` or `rand` majors) that this
 #   workspace cannot unify; it is a property of the dependency graph, not of our code.
 multiple_crate_versions = "allow"
 # - redundant_pub_crate (nursery) contradicts rustc's `unreachable_pub`, which we deny: items of private modules are
@@ -89,10 +88,10 @@ opt-level = 3
 lto = "thin"
 codegen-units = 16
 debug = false
-panic = "unwind"        # a Rust panic inside a hook becomes a Python exception (crystal treats it as "no answer")
+panic = "unwind"        # jl-py catches a panic at the hook boundary and raises RuntimeError (an Exception)
 
 [profile.dev]
 opt-level = 1
 
 [profile.dev.package."*"]
-opt-level = 3           # candle / gemm: debug builds of the CNN are unusably slow
+opt-level = 3           # faer / gemm: debug builds of the CNN are unusably slow

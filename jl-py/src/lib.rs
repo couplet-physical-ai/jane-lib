@@ -13,7 +13,9 @@ mod conv;
 mod filters;
 mod routine;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use jl_core::{
@@ -27,11 +29,20 @@ use pyo3::types::PyDict;
 pub use routine::PyRoutine;
 
 type BoxedLibrary = Box<dyn Library<PyRoutine> + Send>;
+type Factory = Box<dyn Fn() -> Result<BoxedLibrary, LibraryError> + Send + Sync>;
 
 /// The library object the supervisor holds (`crystal.Library`'s interface).
+///
+/// One hook runs at a time: a hook that arrives while another runs (a monitor tick during a decision's routine
+/// calls) gets `RuntimeError("library busy")` at once instead of waiting; the robot is stopped during a decision, so
+/// the supervisor's no-answer path is the right one. Waiting would need the interpreter lock released around the
+/// wait, which a held guard cannot cross.
 #[pyclass(frozen, name = "Library", module = "jane_lib")]
 pub struct PyLibrary {
     inner: Mutex<BoxedLibrary>,
+    /// Builds a fresh library: after a panic the old one's state is not trusted.
+    factory: Factory,
+    resets: AtomicU32,
     sup: Py<PyAny>,
     bridge: Option<Py<PyAny>>,
     version: String,
@@ -49,12 +60,48 @@ fn lib_err(e: &LibraryError) -> PyErr {
     PyRuntimeError::new_err(e.0.clone())
 }
 
+/// Runs a hook body, turning a Rust panic into `RuntimeError`, an `Exception` the supervisor's `except Exception`
+/// around a hook catches (`PyO3`'s own `PanicException` derives from `BaseException` and would unwind the supervisor).
+fn guarded<T>(what: &str, body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|payload| {
+        let msg = payload
+            .downcast_ref::<&str>()
+            .map(|m| (*m).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no message".to_owned());
+        Err(PyRuntimeError::new_err(format!(
+            "jane_lib {what}: the library panicked: {msg}"
+        )))
+    })
+}
+
 impl PyLibrary {
+    fn new(factory: Factory, sup: Py<PyAny>, bridge: Option<Py<PyAny>>) -> PyResult<Self> {
+        let inner = factory().map_err(|e| lib_err(&e))?;
+        let version = inner.version().to_owned();
+        Ok(Self {
+            inner: Mutex::new(inner),
+            factory,
+            resets: AtomicU32::new(0),
+            sup,
+            bridge,
+            version,
+        })
+    }
+
+    /// The library, or `RuntimeError` when another hook holds it. A library poisoned by a panic is replaced by a
+    /// fresh one (its counters and memory start over) and the reset is counted (`resets`).
     fn lock(&self) -> PyResult<MutexGuard<'_, BoxedLibrary>> {
         match self.inner.try_lock() {
             Ok(g) => Ok(g),
-            Err(TryLockError::WouldBlock) => Err(PyRuntimeError::new_err("library busy (re-entered)")),
-            Err(TryLockError::Poisoned(p)) => Ok(p.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(PyRuntimeError::new_err("library busy (another hook is running)")),
+            Err(TryLockError::Poisoned(p)) => {
+                let mut g = p.into_inner();
+                *g = (self.factory)().map_err(|e| lib_err(&e))?;
+                self.inner.clear_poison();
+                self.resets.fetch_add(1, Ordering::Relaxed);
+                Ok(g)
+            }
         }
     }
 
@@ -75,6 +122,12 @@ impl PyLibrary {
         &self.version
     }
 
+    /// How many times a panic made the library start over.
+    #[getter]
+    fn resets(&self) -> u32 {
+        self.resets.load(Ordering::Relaxed)
+    }
+
     /// The supervisor this library was made for.
     #[getter]
     fn sup(&self, py: Python<'_>) -> Py<PyAny> {
@@ -89,17 +142,19 @@ impl PyLibrary {
         sensors: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let arrays = conv::frame_arrays(frames)?;
-        let obs = Observation {
-            frames: conv::frames_view(&arrays),
-            sensors: conv::sensors(sensors),
-            stage: conv::stage(stage),
-        };
-        // the checker runs without the interpreter lock (monitor and hold never call back into Python)
-        let ans = py
-            .detach(|| self.lock().map(|mut lib| lib.monitor(&obs)))?
-            .map_err(|e| lib_err(&e))?;
-        ans.map(|a| conv::monitor_dict(py, &a)).transpose()
+        guarded("monitor", || {
+            let arrays = conv::frame_arrays(frames)?;
+            let obs = Observation {
+                frames: conv::frames_view(&arrays),
+                sensors: conv::sensors(sensors),
+                stage: conv::stage(stage),
+            };
+            // the checker runs without the interpreter lock (monitor and hold never call back into Python)
+            let ans = py
+                .detach(|| self.lock().map(|mut lib| lib.monitor(&obs)))?
+                .map_err(|e| lib_err(&e))?;
+            ans.map(|a| conv::monitor_dict(py, &a)).transpose()
+        })
     }
 
     /// `hold(frames, sensors, stage) -> {"hand", "confident"} | None`.
@@ -110,16 +165,18 @@ impl PyLibrary {
         sensors: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let arrays = conv::frame_arrays(frames)?;
-        let obs = Observation {
-            frames: conv::frames_view(&arrays),
-            sensors: conv::sensors(sensors),
-            stage: conv::stage(stage),
-        };
-        let ans = py
-            .detach(|| self.lock().map(|mut lib| lib.hold(&obs)))?
-            .map_err(|e| lib_err(&e))?;
-        ans.map(|a| conv::hold_dict(py, &a)).transpose()
+        guarded("hold", || {
+            let arrays = conv::frame_arrays(frames)?;
+            let obs = Observation {
+                frames: conv::frames_view(&arrays),
+                sensors: conv::sensors(sensors),
+                stage: conv::stage(stage),
+            };
+            let ans = py
+                .detach(|| self.lock().map(|mut lib| lib.hold(&obs)))?
+                .map_err(|e| lib_err(&e))?;
+            ans.map(|a| conv::hold_dict(py, &a)).transpose()
+        })
     }
 
     /// `accept(wid, reason, sensors, frames, stage) -> {"go_on", "p", "confident", "rule"[, "run"]} | None`.
@@ -132,19 +189,21 @@ impl PyLibrary {
         frames: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let arrays = conv::frame_arrays(frames)?;
-        let query = AcceptQuery {
-            check: CheckId::new(wid.str()?.to_string()),
-            reason: reason.str()?.to_string(),
-            obs: Observation {
-                frames: conv::frames_view(&arrays),
-                sensors: conv::sensors(sensors),
-                stage: conv::stage(stage),
-            },
-        };
-        let mut routine = self.routine(py);
-        let ans = self.lock()?.accept(&query, &mut routine).map_err(|e| lib_err(&e))?;
-        ans.map(|a| conv::accept_dict(py, a, self.bridge.as_ref())).transpose()
+        guarded("accept", || {
+            let arrays = conv::frame_arrays(frames)?;
+            let query = AcceptQuery {
+                check: CheckId::new(wid.str()?.to_string()),
+                reason: reason.str()?.to_string(),
+                obs: Observation {
+                    frames: conv::frames_view(&arrays),
+                    sensors: conv::sensors(sensors),
+                    stage: conv::stage(stage),
+                },
+            };
+            let mut routine = self.routine(py);
+            let ans = self.lock()?.accept(&query, &mut routine).map_err(|e| lib_err(&e))?;
+            ans.map(|a| conv::accept_dict(py, a, self.bridge.as_ref())).transpose()
+        })
     }
 
     /// `decide(task, verdict, att, history, sensors, frames, stage) -> {"action", "reflex", "confident", ...} | None`.
@@ -163,22 +222,24 @@ impl PyLibrary {
         frames: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let arrays = conv::frame_arrays(frames)?;
-        let point = DecisionPoint {
-            task: task_id(task),
-            verdict: conv::verdict(verdict),
-            attempt: conv::attempt(att),
-            history: conv::history(history),
-            obs: Observation {
-                frames: conv::frames_view(&arrays),
-                sensors: conv::sensors(sensors),
-                stage: conv::stage(stage),
-            },
-        };
-        let mut routine = self.routine(py);
-        let ans = self.lock()?.decide(&point, &mut routine).map_err(|e| lib_err(&e))?;
-        ans.map(|d| conv::decision_dict(py, d, self.bridge.as_ref()))
-            .transpose()
+        guarded("decide", || {
+            let arrays = conv::frame_arrays(frames)?;
+            let point = DecisionPoint {
+                task: task_id(task),
+                verdict: conv::verdict(verdict),
+                attempt: conv::attempt(att),
+                history: conv::history(history),
+                obs: Observation {
+                    frames: conv::frames_view(&arrays),
+                    sensors: conv::sensors(sensors),
+                    stage: conv::stage(stage),
+                },
+            };
+            let mut routine = self.routine(py);
+            let ans = self.lock()?.decide(&point, &mut routine).map_err(|e| lib_err(&e))?;
+            ans.map(|d| conv::decision_dict(py, d, self.bridge.as_ref()))
+                .transpose()
+        })
     }
 
     /// `default_decide(task, verdict, att) -> {"action", "reflex", ...}` (never fails: a busy library gives up).
@@ -189,21 +250,23 @@ impl PyLibrary {
         verdict: &Bound<'py, PyAny>,
         att: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let point = DecisionPoint {
-            task: task_id(task),
-            verdict: conv::verdict(verdict),
-            attempt: conv::attempt(att),
-            ..DecisionPoint::default()
-        };
-        let mut routine = self.routine(py);
-        let d = self.lock().map_or_else(
-            |_| GiveUpDecision::new(ReflexId::new("default:give_up")).into(),
-            |mut lib| lib.default_decide(&point, &mut routine),
-        );
-        let dict = conv::decision_dict(py, d, self.bridge.as_ref())?;
-        // the supervisor reads only the action and the reflex here; the dict has no confidence, like the base hook's
-        dict.del_item("confident")?;
-        Ok(dict)
+        guarded("default_decide", || {
+            let point = DecisionPoint {
+                task: task_id(task),
+                verdict: conv::verdict(verdict),
+                attempt: conv::attempt(att),
+                ..DecisionPoint::default()
+            };
+            let mut routine = self.routine(py);
+            let d = self.lock().map_or_else(
+                |_| GiveUpDecision::new(ReflexId::new("default:give_up")).into(),
+                |mut lib| lib.default_decide(&point, &mut routine),
+            );
+            let dict = conv::decision_dict(py, d, self.bridge.as_ref())?;
+            // the supervisor reads only the action and the reflex here; the dict has no confidence, like the base hook's
+            dict.del_item("confident")?;
+            Ok(dict)
+        })
     }
 
     fn __repr__(&self) -> String {
@@ -255,7 +318,7 @@ impl PyRecovery {
             return Err(PyRuntimeError::new_err(format!("{} already ran", self.what)));
         };
         let mut routine = PyRoutine::new(sup, self.bridge.as_ref().map(|b| b.clone_ref(py)));
-        let report = rec.run(&mut routine);
+        let report = guarded(self.what, || Ok(rec.run(&mut routine)))?;
         conv::from_json(py, &report)
     }
 
@@ -301,27 +364,22 @@ fn ccfg(sup: &Bound<'_, PyAny>) -> serde_json::Map<String, serde_json::Value> {
 #[pyo3(signature = (sup, library = "r1", models = None))]
 fn make(py: Python<'_>, sup: Py<PyAny>, library: &str, models: Option<PathBuf>) -> PyResult<PyLibrary> {
     let cfg = ccfg(sup.bind(py));
-    let inner: BoxedLibrary = match library {
-        "null" => Box::new(NullLibrary),
+    let factory: Factory = match library {
+        "null" => Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
         "r1" => {
             let models = models.ok_or_else(|| PyValueError::new_err("the r1 library needs its models directory"))?;
-            Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models).map_err(|e| lib_err(&e))?)
+            Box::new(move || -> Result<BoxedLibrary, LibraryError> {
+                Ok(Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models)?))
+            })
         }
         other => return Err(PyValueError::new_err(format!("unknown library {other:?}"))),
     };
-    let version = inner.version().to_owned();
-    Ok(PyLibrary {
-        inner: Mutex::new(inner),
-        sup,
-        bridge: None,
-        version,
-    })
+    PyLibrary::new(factory, sup, None)
 }
 
 /// Makes the generic library for the supervisor `sup`: `bridge` = the routine adapter module (its
 /// `handle(sup, request_json) -> reply_json`), `models_dir` = the package's `models/` directory.
 #[pyfunction]
-#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
 fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: PathBuf) -> PyResult<PyLibrary> {
     let mut cfg = ccfg(sup.bind(py));
     // The task id only selects a task module from the linked registry (`jl-tasks/*`); the generic skills never branch
@@ -329,15 +387,9 @@ fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: P
     if let Ok(task) = sup.bind(py).getattr("task").and_then(|t| t.extract::<String>()) {
         cfg.insert("task".to_owned(), serde_json::Value::String(task));
     }
-    let modules = vec![jl_task_p4a::module()];
-    let inner = jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, modules).map_err(|e| lib_err(&e))?;
-    let version = inner.version().to_owned();
-    Ok(PyLibrary {
-        inner: Mutex::new(inner),
-        sup,
-        bridge: Some(bridge),
-        version,
-    })
+    let factory: Factory =
+        Box::new(move || jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, jl_tasks::modules()));
+    PyLibrary::new(factory, sup, Some(bridge))
 }
 
 /// Build facts of this extension (target, profile, versions).

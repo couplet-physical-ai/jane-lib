@@ -23,6 +23,9 @@ pub const BACKBONE_FILE: &str = "resnet18.safetensors";
 /// Head files looked for in a models directory, first found wins.
 pub const HEAD_FILES: [&str; 2] = ["hand.json", "hand_r1.json"];
 
+/// Width of the backbone's pooled features.
+pub const FEATURES: usize = 512;
+
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
 
@@ -44,9 +47,15 @@ pub enum CheckerError {
     /// The frame is empty or could not be resized.
     #[error("frame unusable: {0}")]
     Frame(String),
-    /// A tensor operation failed.
-    #[error("tensor: {0}")]
-    Tensor(#[from] candle_core::Error),
+    /// The weights file is malformed.
+    #[error("weights {0}: {1}")]
+    Weights(PathBuf, String),
+    /// A weight has the wrong shape.
+    #[error("weight shape: {0}")]
+    Shape(String),
+    /// The head gave a frame a non-finite logit (a malformed head or a non-finite feature).
+    #[error("non-finite logit {0}")]
+    NonFinite(f32),
 }
 
 /// The logistic head.
@@ -88,6 +97,15 @@ fn head(path: &Path) -> Result<Head, CheckerError> {
         edge(1).ok_or_else(|| malformed("band hi"))?,
     )
     .map_err(|e| malformed(&e.to_string()))?;
+    if coef.len() != FEATURES {
+        return Err(malformed(&format!(
+            "{} coefficients for {FEATURES} features",
+            coef.len()
+        )));
+    }
+    if !coef.iter().all(|c| c.is_finite()) || !intercept.is_finite() {
+        return Err(malformed("non-finite coefficient or intercept"));
+    }
     let side = v.get("side").and_then(serde_json::Value::as_u64).unwrap_or(224);
     let side = usize::try_from(side).map_err(|e| malformed(&e.to_string()))?;
     Ok(Head {
@@ -355,15 +373,28 @@ impl HandChecker {
     /// The frame is empty or inference failed.
     pub fn p_hand(&self, frame: &Frame<'_>) -> Result<Prob, CheckerError> {
         let f = self.features(frame)?;
-        Ok(self.p_from_features(&f))
+        self.p_from_features(&f)
     }
 
     /// The head on features: `1 / (1 + exp(-(f . coef + intercept)))`, in single precision like the fit-time code.
-    #[must_use]
-    pub fn p_from_features(&self, f: &[f32]) -> Prob {
+    ///
+    /// # Errors
+    /// [`CheckerError::NonFinite`] when the logit is not a finite number (never mapped to "no hand").
+    pub fn p_from_features(&self, f: &[f32]) -> Result<Prob, CheckerError> {
+        if f.len() != self.head.coef.len() {
+            return Err(CheckerError::Shape(format!(
+                "{} features for a {}-wide head",
+                f.len(),
+                self.head.coef.len()
+            )));
+        }
         let dot: f32 = f.iter().zip(&self.head.coef).map(|(a, b)| a * b).sum();
         let z = dot + f64_to_f32(self.head.intercept);
+        if !z.is_finite() {
+            return Err(CheckerError::NonFinite(z));
+        }
         let p = 1.0 / (1.0 + (-z).exp());
-        Prob::new(f64::from(p)).unwrap_or_else(|_| if p.is_nan() { Prob::ZERO } else { Prob::ONE })
+        // the sigmoid of a finite logit is in [0, 1]
+        Prob::new(f64::from(p)).map_err(|_| CheckerError::NonFinite(p))
     }
 }

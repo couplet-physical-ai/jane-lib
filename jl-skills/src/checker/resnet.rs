@@ -22,9 +22,9 @@
               out-of-range index is a bug that must stop the program, not a value to recover from"
 )]
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use candle_core::{DType, Device, Tensor};
 use faer::{Accum, MatMut, MatRef, Par};
 use rayon::prelude::*;
 
@@ -96,14 +96,68 @@ struct Conv {
     cout: usize,
 }
 
-fn tensor_f64(
-    t: &std::collections::HashMap<String, Tensor>,
-    key: &str,
-) -> Result<(Vec<f64>, Vec<usize>), CheckerError> {
+/// A weight tensor in double precision.
+#[derive(Debug, Clone)]
+struct Weight {
+    dims: Vec<usize>,
+    data: Vec<f64>,
+}
+
+/// The weights of a safetensors file, by name.
+type Weights = HashMap<String, Weight>;
+
+/// Reads every tensor of a safetensors file (`F32` or `F64`) into double precision.
+///
+/// # Errors
+/// The file is unreadable or malformed, or holds another dtype.
+fn read_weights(path: &Path) -> Result<Weights, CheckerError> {
+    let bytes = std::fs::read(path).map_err(|e| CheckerError::Io(path.to_owned(), e))?;
+    let st = safetensors::SafeTensors::deserialize(&bytes)
+        .map_err(|e| CheckerError::Weights(path.to_owned(), e.to_string()))?;
+    let mut out = HashMap::new();
+    for (name, view) in st.tensors() {
+        let dtype = view.dtype();
+        let data: Vec<f64> = if dtype == safetensors::Dtype::F32 {
+            view.data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f64::from(f32::from_le_bytes(*b)))
+                .collect()
+        } else if dtype == safetensors::Dtype::F64 {
+            view.data()
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| f64::from_le_bytes(*b))
+                .collect()
+        } else {
+            return Err(CheckerError::Weights(
+                path.to_owned(),
+                format!("{name}: dtype {dtype:?} (F32 or F64 only)"),
+            ));
+        };
+        out.insert(
+            name,
+            Weight {
+                dims: view.shape().to_vec(),
+                data,
+            },
+        );
+    }
+    Ok(out)
+}
+
+fn tensor_f64(t: &Weights, key: &str) -> Result<(Vec<f64>, Vec<usize>), CheckerError> {
     let x = t.get(key).ok_or_else(|| CheckerError::Missing(key.to_owned()))?;
-    let dims = x.dims().to_vec();
-    let v = x.to_dtype(DType::F64)?.flatten_all()?.to_vec1::<f64>()?;
-    Ok((v, dims))
+    if x.dims.iter().product::<usize>() != x.data.len() {
+        return Err(CheckerError::Shape(format!(
+            "{key}: {:?} for {} values",
+            x.dims,
+            x.data.len()
+        )));
+    }
+    Ok((x.data.clone(), x.dims.clone()))
 }
 
 /// The nearest `f32` (folded f64 weights rounded to the precision the network runs in).
@@ -112,18 +166,12 @@ fn to_f32(x: f64) -> f32 {
 }
 
 impl Conv {
-    fn load(
-        t: &std::collections::HashMap<String, Tensor>,
-        conv: &str,
-        bn: &str,
-        stride: usize,
-        pad: usize,
-    ) -> Result<Self, CheckerError> {
+    fn load(t: &Weights, conv: &str, bn: &str, stride: usize, pad: usize) -> Result<Self, CheckerError> {
         Self::load_with(t, conv, bn, stride, pad, true)
     }
 
     fn load_with(
-        t: &std::collections::HashMap<String, Tensor>,
+        t: &Weights,
         conv: &str,
         bn: &str,
         stride: usize,
@@ -132,10 +180,12 @@ impl Conv {
     ) -> Result<Self, CheckerError> {
         let (w, dims) = tensor_f64(t, &format!("{conv}.weight"))?;
         let &[cout, cin, kh, kw] = dims.as_slice() else {
-            return Err(CheckerError::Missing(format!("{conv}.weight (4-d)")));
+            return Err(CheckerError::Shape(format!("{conv}.weight: {dims:?}, not 4-d")));
         };
         if kh != kw {
-            return Err(CheckerError::Missing(format!("{conv}.weight (square kernel)")));
+            return Err(CheckerError::Shape(format!(
+                "{conv}.weight: {kh}x{kw}, not a square kernel"
+            )));
         }
         let k = kh;
         let (gamma, _) = tensor_f64(t, &format!("{bn}.weight"))?;
@@ -146,7 +196,9 @@ impl Conv {
             .iter()
             .any(|&n| n != cout)
         {
-            return Err(CheckerError::Missing(format!("{bn} (one value per channel)")));
+            return Err(CheckerError::Shape(format!(
+                "{bn}: not one value per output channel ({cout})"
+            )));
         }
         let scale: Vec<f64> = gamma.iter().zip(&var).map(|(g, v)| g / (v + BN_EPS).sqrt()).collect();
         let bias = (0..cout).map(|o| to_f32(mean[o].mul_add(-scale[o], beta[o]))).collect();
@@ -532,7 +584,7 @@ impl ResNet18 {
     /// # Errors
     /// The file is unreadable or a tensor is missing.
     pub fn load(path: &Path) -> Result<Self, CheckerError> {
-        let t = candle_core::safetensors::load(path, &Device::Cpu)?;
+        let t = read_weights(path)?;
         let stem = Conv::load(&t, "conv1", "bn1", 2, 3)?;
         let mut blocks = Vec::with_capacity(8);
         for (layer, first_stride) in [(1_u8, 1_usize), (2, 2), (3, 2), (4, 2)] {
@@ -628,7 +680,8 @@ impl ResNet18 {
                 *f += v;
             }
         }
-        let n = f32::from(u16::try_from(n).map_err(|_| CheckerError::Frame("pool size".to_owned()))?);
+        // the mean as torch's average pool computes it: the f32 sum divided by the f32 count
+        let n = num_traits::ToPrimitive::to_f32(&n).unwrap_or(f32::NAN);
         for f in &mut feat {
             *f /= n;
         }
@@ -638,8 +691,6 @@ impl ResNet18 {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
 
     /// Deterministic values in [-1, 1).
@@ -655,21 +706,24 @@ mod tests {
             .collect()
     }
 
-    fn tensors(cin: usize, cout: usize) -> Result<HashMap<String, Tensor>, candle_core::Error> {
-        let t = |v: Vec<f32>, shape: &[usize]| Tensor::from_vec(v, shape, &Device::Cpu);
+    fn tensors(cin: usize, cout: usize) -> Weights {
+        let t = |v: Vec<f32>, dims: &[usize]| Weight {
+            dims: dims.to_vec(),
+            data: v.into_iter().map(f64::from).collect(),
+        };
         let mut m = HashMap::new();
-        m.insert("c.weight".to_owned(), t(values(cout * cin * 9, 1), &[cout, cin, 3, 3])?);
+        m.insert("c.weight".to_owned(), t(values(cout * cin * 9, 1), &[cout, cin, 3, 3]));
         m.insert(
             "b.weight".to_owned(),
-            t(values(cout, 2).iter().map(|v| v + 1.5).collect(), &[cout])?,
+            t(values(cout, 2).iter().map(|v| v + 1.5).collect(), &[cout]),
         );
-        m.insert("b.bias".to_owned(), t(values(cout, 3), &[cout])?);
-        m.insert("b.running_mean".to_owned(), t(values(cout, 4), &[cout])?);
+        m.insert("b.bias".to_owned(), t(values(cout, 3), &[cout]));
+        m.insert("b.running_mean".to_owned(), t(values(cout, 4), &[cout]));
         m.insert(
             "b.running_var".to_owned(),
-            t(values(cout, 5).iter().map(|v| v + 1.5).collect(), &[cout])?,
+            t(values(cout, 5).iter().map(|v| v + 1.5).collect(), &[cout]),
         );
-        Ok(m)
+        m
     }
 
     /// The Winograd path equals the direct (im2col) convolution, odd sizes (partial edge tiles), residual and `ReLU`
@@ -677,7 +731,7 @@ mod tests {
     #[test]
     fn winograd_matches_direct() -> Result<(), CheckerError> {
         let (cin, cout) = (8, 16);
-        let t = tensors(cin, cout)?;
+        let t = tensors(cin, cout);
         let wino = Conv::load_with(&t, "c", "b", 1, 1, true)?;
         let direct = Conv::load_with(&t, "c", "b", 1, 1, false)?;
         if !matches!(wino.kernel, Kernel::Winograd { .. }) || !matches!(direct.kernel, Kernel::Packed { .. }) {
