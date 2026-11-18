@@ -1,6 +1,7 @@
 //! The generic bench library: the five hooks the supervisor calls, for any pick-and-place routine.
 //!
-//! monitor / hold: a hand model on the top frame, through a bench-relative gate ([`Gate`]). accept: the task module's
+//! monitor / hold: a hand model on the top frame, through a bench-relative gate ([`Gate`]); a sure answer or none (an
+//! unsure hand would hold the arm like a sure one when no slower layer is asked). accept: the task module's
 //! inline-check rules, if any. decide: the failure adapter ([`crate::failures`]) -> the ladder planner
 //! ([`crate::ladder`]) -> the recovery code ([`crate::recover`]), through the routine's bridge.
 
@@ -8,7 +9,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use jl_core::{
-    AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, Frame, HookResult, Library, LibraryError,
+    AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, Frame, HoldAnswer, HookResult, Library,
+    LibraryError,
     MonitorAnswer, MonitorProbs, Note, Observation, Prob, ReflexId, RetryKind, Routine, RoutineFamily as Family,
     RoutineReply, RoutineRequest, RuleId,
 };
@@ -199,13 +201,22 @@ impl<R: Routine + 'static> Library<R> for Generic {
     }
 
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {
-        let Some((h, (lo, hi))) = self.hand_now(obs) else { return Ok(None) };
+        // A sure answer or none: below the band no hand, at or above HAND_GATE a hand; in between no answer (the
+        // supervisor keeps going, or asks its slower layer when it has one).
+        let Some((h, (lo, _))) = self.hand_now(obs) else { return Ok(None) };
+        if (lo..HAND_GATE).contains(&h) {
+            return Ok(None);
+        }
         let p = prob(h);
         Ok(Some(MonitorAnswer {
             probs: MonitorProbs { continue_: prob(1.0 - h), pause: p, abort_stage: Prob::ZERO },
             hand: Some(p),
-            confident: h < lo || h >= hi,
+            confident: true,
         }))
+    }
+
+    fn hold(&mut self, obs: &Observation<'_>) -> HookResult<HoldAnswer> {
+        Ok(<Self as Library<R>>::monitor(self, obs)?.map(|m| HoldAnswer { hand: m.hand, confident: true }))
     }
 
     fn accept(&mut self, query: &AcceptQuery<'_>, _routine: &mut R) -> HookResult<AcceptAnswer<R>> {

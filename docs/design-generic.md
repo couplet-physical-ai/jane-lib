@@ -206,8 +206,15 @@ looks) bounds the rest.
   reports `hand = (p - b) / (1 - b)`. On the training logs `b` stays near 0, so the answers are the round-1 answers
   (1 false tick in 14,778 on runs without a hand); on an unfamiliar bench a constant bias is removed, while a hand
   entering the view still rises above it.
-- Answers: CONTINUE / PAUSE with P(PAUSE) = hand, ABORT_STAGE = 0 (the logs hold too few aborts to learn from);
-  confident outside the band [0.05, 0.5].
+- Answers: a sure answer or none. Below the band's low edge (0.05): no hand (CONTINUE). At or above 0.65 (the
+  supervisor's hand gate): a hand (PAUSE, P(PAUSE) = hand). In between: no answer. The reason is the supervisor's
+  semantics: with no slower layer it applies an unsure answer like a sure one, and an unsure hand of 0.3-0.65 during a
+  hold keeps the arm waiting (up to 8 s, re-armed every cycle); no answer there counts as clear, and with a slower
+  layer it is asked instead. ABORT_STAGE is never answered (the logs hold too few aborts to learn from).
+- On the training logs (P4a, 366 runs without a person's hand, 14,778 ticks): r1's raw answers and the gated ones
+  both put 0.05 % of ticks in 0.3-0.65 and 1 tick at a sure hand; hold ticks that keep the arm waiting: 0 of 721 for
+  both. On the 37 runs with a hand: 6 runs reach a sure hand for both; hold ticks that keep waiting: r1 15 of 175,
+  generic 6 of 175 (unsure ones no longer hold).
 - No other learned checker: the object checks are geometric (section 7).
 
 ## 9. The routine bridge
