@@ -1,7 +1,5 @@
 //! The round-1 library's failure clusters: the one adapter from the routine's failure text to a typed failure.
 
-use jl_core::{FailureMap, FailureStage};
-
 /// The round-1 failure clusters (exhaustive; `Other` is "no cluster matched").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cluster {
@@ -76,40 +74,5 @@ pub fn cluster(reason: &str) -> Cluster {
         Cluster::Approach
     } else {
         Cluster::Other
-    }
-}
-
-/// The adapter as a [`FailureMap`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct R1Failures;
-
-impl FailureMap for R1Failures {
-    type Kind = Cluster;
-
-    fn classify(&self, reason: &str) -> Option<Cluster> {
-        match cluster(reason) {
-            Cluster::Other => None,
-            k @ (Cluster::NoBall
-            | Cluster::NoArm
-            | Cluster::Recentre
-            | Cluster::Verify
-            | Cluster::Place
-            | Cluster::NoSpot
-            | Cluster::Slip
-            | Cluster::Walls
-            | Cluster::Approach) => Some(k),
-        }
-    }
-
-    fn stage(&self, kind: Cluster) -> FailureStage {
-        match kind {
-            Cluster::NoBall => FailureStage::PerceptionMiss,
-            Cluster::NoArm => FailureStage::Reach,
-            Cluster::Recentre | Cluster::Approach | Cluster::Other => FailureStage::Approach,
-            Cluster::Verify => FailureStage::Verify,
-            Cluster::Place | Cluster::NoSpot => FailureStage::Place,
-            Cluster::Slip => FailureStage::Grasp,
-            Cluster::Walls => FailureStage::Collision,
-        }
     }
 }

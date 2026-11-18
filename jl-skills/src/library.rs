@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use jl_core::{
-    AcceptAnswer, AcceptQuery, Arm, ArmPose, AskError, Band, Decision, DecisionPoint, Describe, ErrorKind, Frame,
-    HoldAnswer, HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob,
+    AcceptAnswer, AcceptQuery, Arm, ArmPose, AskError, Band, Confidence, Decision, DecisionPoint, Describe, ErrorKind,
+    Frame, HoldAnswer, HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob,
     Radians, ReflexId, RetryKind, Routine, RoutineFamily as Family, Seconds,
 };
 
@@ -291,7 +291,7 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
         Ok(Some(MonitorAnswer {
             probs: MonitorProbs::from_pause(h),
             hand: Some(h),
-            confident: true,
+            confidence: Confidence::Confident,
         }))
     }
 
@@ -302,11 +302,11 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
         Ok(self.read_hand(obs, false).map(|r| match r {
             HandReading::Sure(h) => HoldAnswer {
                 hand: Some(h),
-                confident: true,
+                confidence: Confidence::Confident,
             },
             HandReading::Unsure(h) => HoldAnswer {
                 hand: Some(h),
-                confident: false,
+                confidence: Confidence::Unsure,
             },
         }))
     }

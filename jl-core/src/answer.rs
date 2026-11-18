@@ -167,7 +167,7 @@ pub struct MonitorAnswer {
     /// P(a person's hand is in the work area), when checked.
     pub hand: Option<Prob>,
     /// Usable without the slower layer.
-    pub confident: bool,
+    pub confidence: Confidence,
 }
 
 /// The hold question's answer (is a hand still in the work area).
@@ -176,7 +176,7 @@ pub struct HoldAnswer {
     /// P(hand in the work area), when checked.
     pub hand: Option<Prob>,
     /// Usable without the slower layer.
-    pub confident: bool,
+    pub confidence: Confidence,
 }
 
 /// Go on or stop; only going on may carry a corrective motion.
@@ -397,13 +397,6 @@ impl<R> RetryDecision<R> {
     #[must_use]
     pub const fn keep_pose(mut self) -> Self {
         self.keep_pose = true;
-        self
-    }
-
-    /// Mark it not confident.
-    #[must_use]
-    pub const fn unsure(mut self) -> Self {
-        self.confidence = Confidence::Unsure;
         self
     }
 

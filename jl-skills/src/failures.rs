@@ -2,7 +2,6 @@
 //!
 //! This module is the only place in the library that reads failure text; everything after it matches on enums.
 
-use jl_core::FailureMap;
 use jl_core::FailureStage as Stage;
 use serde::Serialize;
 
@@ -321,21 +320,5 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
         label: None,
         branch,
         instant,
-    }
-}
-
-/// The generic library's [`FailureMap`]: the text adapter above, with no caption.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TextAdapter;
-
-impl FailureMap for TextAdapter {
-    type Kind = Class;
-
-    fn classify(&self, reason: &str) -> Option<Class> {
-        Some(classify(reason, "", false).class())
-    }
-
-    fn stage(&self, kind: Class) -> Stage {
-        kind.0
     }
 }

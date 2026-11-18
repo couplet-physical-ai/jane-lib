@@ -23,12 +23,12 @@
 //!   [`Routine::ask`]);
 //! - lengths, angles and times are [`Metres`], [`Radians`] and [`Seconds`] (a bare `f64` only on the wire);
 //! - the errors a library handled are counted by [`ErrorKind`] ([`Library::take_errors`]);
-//! - the failure taxonomy is one exhaustive enum ([`FailureStage`]); string matching on failure text belongs in a
-//!   single adapter per library ([`FailureMap`]).
+//! - the failure taxonomy is one exhaustive enum ([`FailureStage`]); string matching on failure text belongs in one
+//!   place per library (`jl_skills::failures`, `jl_r1::cluster`).
 //!
-//! The [`Routine`] trait is what the robot's routine exposes to a library at run time (its notes, encoders,
-//! planners, perception and candidate filters). The Python shim (`jl-py`) implements it over the live routine; no
-//! library code touches Python.
+//! The [`Routine`] trait is what the robot's routine exposes to a library at run time: typed requests and their
+//! replies ([`bridge`]). The Python shim (`jl-py`) implements it over the live routine; no library code touches
+//! Python.
 #![forbid(unsafe_code)]
 
 pub mod answer;
@@ -57,10 +57,11 @@ pub use bridge::{
     YawWindow, Zone,
 };
 pub use errors::{ErrorCounts, ErrorKind};
-pub use failure::{FailureMap, FailureStage};
+pub use failure::FailureStage;
 pub use geometry::{Joints, Plane, Points, PointsWireError, Transform, Yaw};
 pub use library::{HookResult, Library, LibraryError};
-pub use obs::{ArmSensors, CameraId, Channels, Frame, Frames, Note, Observation, SensorValue, Sensors, Stage};
+pub use obs::Caption;
+pub use obs::{ArmSensors, CameraId, Channels, Frame, Frames, Note, Observation, SensorValue, Sensors};
 pub use point::{
     AcceptQuery, Action, Arm, Attempt, AttemptRecord, CheckId, DecisionPoint, MonitorChoice, TaskId, Verdict,
 };

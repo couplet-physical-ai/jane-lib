@@ -56,19 +56,3 @@ impl FailureStage {
         }
     }
 }
-
-/// The single adapter of a library from the routine's own failure text to a typed failure. A library has exactly one
-/// implementation; nothing else in it matches on failure strings.
-///
-/// `Kind` is the library's own exhaustive failure enum (it may be finer than [`FailureStage`]); [`Self::stage`] maps
-/// it onto the generic taxonomy.
-pub trait FailureMap {
-    /// The library's failure kinds.
-    type Kind: Copy + Eq + std::fmt::Debug;
-
-    /// The routine's failure text to a kind; `None` when the text matches nothing known.
-    fn classify(&self, reason: &str) -> Option<Self::Kind>;
-
-    /// The generic stage of a kind.
-    fn stage(&self, kind: Self::Kind) -> FailureStage;
-}

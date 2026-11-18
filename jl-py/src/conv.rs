@@ -2,7 +2,7 @@
 
 use jl_core::{
     AcceptAnswer, AcceptVerdict, Action, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames,
-    HoldAnswer, MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Stage, Step, Verdict,
+    HoldAnswer, MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Step, Verdict,
 };
 use numpy::{PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -115,12 +115,25 @@ pub(crate) fn from_json<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, 
     })
 }
 
-/// The frames dict's arrays, borrowed read-only and made contiguous `uint8` (a copy only when they are not).
+/// The frames dict's arrays, borrowed read-only and made contiguous `uint8` (a copy only when they are not). `None`
+/// is no frames.
+///
+/// # Errors
+/// `frames` is neither a dict nor `None` (a counted `input` failure), or an array cannot be read.
 pub(crate) fn frame_arrays<'py>(frames: &Bound<'py, PyAny>) -> PyResult<Vec<(String, PyReadonlyArray3<'py, u8>)>> {
     let py = frames.py();
-    let Ok(d) = frames.cast::<PyDict>() else {
+    if frames.is_none() {
         return Ok(Vec::new());
-    };
+    }
+    let d = frames.cast::<PyDict>().map_err(|_| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "frames is a {}, not a dict of camera arrays",
+            frames
+                .get_type()
+                .name()
+                .map_or_else(|_| "?".to_owned(), |n| n.to_string())
+        ))
+    })?;
     let np = py.import("numpy")?;
     let mut out = Vec::with_capacity(d.len());
     for (k, v) in d.iter() {
@@ -224,8 +237,8 @@ pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
 }
 
 /// The caption (None / non-text = empty).
-pub(crate) fn stage(obj: &Bound<'_, PyAny>) -> Stage {
-    Stage::new(obj.extract::<String>().unwrap_or_default())
+pub(crate) fn stage(obj: &Bound<'_, PyAny>) -> jl_core::Caption {
+    jl_core::Caption::new(obj.extract::<String>().unwrap_or_default())
 }
 
 fn json_object(obj: &Bound<'_, PyAny>) -> Map<String, Value> {
@@ -330,7 +343,7 @@ pub(crate) fn monitor_dict<'py>(py: Python<'py>, a: &MonitorAnswer) -> PyResult<
     let d = PyDict::new(py);
     d.set_item("probs", probs)?;
     d.set_item("hand", prob_or_none(py, a.hand)?)?;
-    d.set_item("confident", a.confident)?;
+    d.set_item("confident", a.confidence.is_confident())?;
     Ok(d)
 }
 
@@ -338,7 +351,7 @@ pub(crate) fn monitor_dict<'py>(py: Python<'py>, a: &MonitorAnswer) -> PyResult<
 pub(crate) fn hold_dict<'py>(py: Python<'py>, a: &HoldAnswer) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("hand", prob_or_none(py, a.hand)?)?;
-    d.set_item("confident", a.confident)?;
+    d.set_item("confident", a.confidence.is_confident())?;
     Ok(d)
 }
 

@@ -17,7 +17,7 @@ use std::time::Instant;
 use jl_core::{
     AcceptQuery, ArmSensors, Attempt, Band, CameraId, Channels, CheckId, DecisionPoint, Description, Frame, Frames,
     Items, Leftover, Library, LookAnswer, Note, Observation, Occupant, PointCloud, Points, Prob, RoutineReply,
-    RoutineRequest, RoutineResult, Sensors, Stage, Step, StepOutcome, TaskId, ToolPose, Verdict, Verified,
+    RoutineRequest, RoutineResult, Sensors, Step, StepOutcome, TaskId, ToolPose, Verdict, Verified,
 };
 use jl_skills::checker::{CheckerError, HandChecker};
 use jl_skills::library::{Generic, HandModel};
@@ -252,7 +252,7 @@ fn profile_recorded_calls() -> Result<(), String> {
             let obs = Observation {
                 frames,
                 sensors: sensors(&c.sensors),
-                stage: Stage::new(c.stage.clone()),
+                stage: jl_core::Caption::new(c.stage.clone()),
             };
             let mut routine = common::BridgeOnly::new(handler(&answers, &events, c.events_upto));
             last_ns.store(0, Ordering::Relaxed);

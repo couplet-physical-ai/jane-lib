@@ -493,11 +493,33 @@ impl Library<PyRoutine> for NullLibrary {
     }
 }
 
-/// The supervisor's crystal config (`sup.ccfg`) as JSON.
+/// The supervisor's crystal config (`sup.ccfg`) as JSON: none when it has none (as the original's
+/// `getattr(sup, "ccfg", {}) or {}`); a value that is not a mapping is logged and read as none.
 fn ccfg(sup: &Bound<'_, PyAny>) -> serde_json::Map<String, serde_json::Value> {
-    match sup.getattr("ccfg").map(|c| conv::to_json(&c)) {
-        Ok(serde_json::Value::Object(m)) => m,
-        Ok(_) | Err(_) => serde_json::Map::new(),
+    let Ok(c) = sup.getattr("ccfg") else {
+        return serde_json::Map::new();
+    };
+    match conv::to_json(&c) {
+        serde_json::Value::Object(m) => m,
+        serde_json::Value::Null => serde_json::Map::new(),
+        other @ (serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_)
+        | serde_json::Value::Array(_)) => {
+            let what = if other.is_array() {
+                "a list"
+            } else if other.is_string() {
+                "a string"
+            } else {
+                "a scalar"
+            };
+            log(
+                sup.py(),
+                "warning",
+                &format!("sup.ccfg is {what}, not a mapping: no config read"),
+            );
+            serde_json::Map::new()
+        }
     }
 }
 

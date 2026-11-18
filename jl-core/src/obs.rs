@@ -227,9 +227,9 @@ pub struct Sensors {
 
 /// The routine's own caption of what it is doing (e.g. "grasp: approach").
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stage(String);
+pub struct Caption(String);
 
-impl Stage {
+impl Caption {
     /// A caption.
     #[must_use]
     pub fn new(caption: impl Into<String>) -> Self {
@@ -294,5 +294,5 @@ pub struct Observation<'a> {
     /// The sensor block.
     pub sensors: Sensors,
     /// The routine's caption.
-    pub stage: Stage,
+    pub stage: Caption,
 }

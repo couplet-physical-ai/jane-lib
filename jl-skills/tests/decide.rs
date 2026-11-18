@@ -513,7 +513,11 @@ fn monitor_and_hold_on_frame_sequences() -> Result<(), String> {
         ..Observation::default()
     };
     let held = <Lib as Library<BridgeOnly>>::hold(&mut lib, &obs).map_err(|e| e.to_string())?;
-    if held.as_ref().map(|a| (a.hand.map(jl_core::Prob::get), a.confident)) != Some((Some(0.5), false)) {
+    if held
+        .as_ref()
+        .map(|a| (a.hand.map(jl_core::Prob::get), a.confidence.is_confident()))
+        != Some((Some(0.5), false))
+    {
         return Err(format!("hold on an unsure hand: {held:?}"));
     }
     // a checker that fails (non-finite output): no answer, never a clear one, counted; no top frame: no answer

@@ -549,9 +549,9 @@ impl TransferRoutine for PyRoutine {
                 .call1((choice.object.bind(py).getattr("center")?,))?
                 .call_method0("tolist")?
                 .extract()?;
-            match (c.first(), c.get(1), c.get(2)) {
-                (Some(&x), Some(&y), Some(&z)) => Ok([x, y, z]),
-                _ => Err(pyo3::exceptions::PyValueError::new_err(
+            match *c.as_slice() {
+                [cx, cy, cz, ..] => Ok([cx, cy, cz]),
+                [] | [_] | [_, _] => Err(pyo3::exceptions::PyValueError::new_err(
                     "object centre has fewer than 3 values",
                 )),
             }

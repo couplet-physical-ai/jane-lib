@@ -66,7 +66,7 @@ pub trait Library<R: Routine> {
     fn hold(&mut self, obs: &Observation<'_>) -> HookResult<HoldAnswer> {
         Ok(self.monitor(obs)?.map(|m| HoldAnswer {
             hand: m.hand,
-            confident: m.confident,
+            confidence: m.confidence,
         }))
     }
 
@@ -90,8 +90,7 @@ pub trait Library<R: Routine> {
 
     /// The step when nothing answered and no slower layer is available. By default the routine's own behaviour:
     /// give up.
-    fn default_decide(&mut self, point: &DecisionPoint<'_>, routine: &mut R) -> Decision<R> {
-        let _ = (point, routine);
+    fn default_decide(&mut self, _point: &DecisionPoint<'_>, _routine: &mut R) -> Decision<R> {
         GiveUpDecision::new(ReflexId::new("default:give_up")).into()
     }
 }

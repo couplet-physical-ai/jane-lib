@@ -263,7 +263,7 @@ impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
         Ok(hand_answer(&c, obs)?.map(|(p, confident)| MonitorAnswer {
             probs: MonitorProbs::from_pause(p),
             hand: Some(p),
-            confident,
+            confidence: Confidence::from_flag(confident),
         }))
     }
 
@@ -271,7 +271,7 @@ impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
         let c = checker(&self.models)?;
         Ok(hand_answer(&c, obs)?.map(|(p, confident)| jl_core::HoldAnswer {
             hand: Some(p),
-            confident,
+            confidence: Confidence::from_flag(confident),
         }))
     }
 

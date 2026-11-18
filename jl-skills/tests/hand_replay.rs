@@ -57,11 +57,11 @@ fn hold_and_monitor_answers_on_the_training_shifts() -> Result<(), String> {
             let got = if kind == "m" {
                 <Lib as Library<BridgeOnly>>::monitor(&mut lib, &obs)
                     .map_err(|e| e.to_string())?
-                    .and_then(|a| a.hand.map(|h| (h.get(), a.confident)))
+                    .and_then(|a| a.hand.map(|h| (h.get(), a.confidence.is_confident())))
             } else {
                 <Lib as Library<BridgeOnly>>::hold(&mut lib, &obs)
                     .map_err(|e| e.to_string())?
-                    .and_then(|a| a.hand.map(|h| (h.get(), a.confident)))
+                    .and_then(|a| a.hand.map(|h| (h.get(), a.confidence.is_confident())))
             };
             let same = match (got, *w) {
                 (None, None) => true,

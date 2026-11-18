@@ -86,13 +86,15 @@ class R1Library(unittest.TestCase):
 
     def test_no_top_frame_is_no_answer_not_an_error(self) -> None:
         self.assertIsNone(self.lib.monitor({}, {}, None))
+        self.assertIsNone(self.lib.monitor(None, {}, None))
         self.assertEqual(self.lib.take_errors(), {})
 
     def test_unreadable_frames_are_no_answer_and_counted(self) -> None:
         self.assertIsNone(self.lib.monitor({"top": np.zeros((4,), np.float64)}, {}, None))
         self.assertIsNone(self.lib.hold({"top": "not an image"}, {}, None))
         self.assertIsNone(self.lib.monitor({"top": np.zeros((8, 8, 2), np.uint8)}, {}, None))
-        self.assertEqual(self.lib.take_errors(), {"input": 3})
+        self.assertIsNone(self.lib.hold([np.zeros((8, 8, 3), np.uint8)], {}, None))  # not a dict of cameras
+        self.assertEqual(self.lib.take_errors(), {"input": 4})
         self.assertEqual(self.lib.take_errors(), {})  # reset
 
     def test_accept_outside_its_checks_is_no_answer(self) -> None:
