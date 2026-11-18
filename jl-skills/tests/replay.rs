@@ -38,12 +38,18 @@ struct Expect {
 }
 
 fn data(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("data").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join(name)
 }
 
 fn lines<T: for<'de> Deserialize<'de>>(name: &str) -> Result<Vec<T>, String> {
     let text = std::fs::read_to_string(data(name)).map_err(|e| format!("{name}: {e}"))?;
-    text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(|e| e.to_string())).collect()
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).map_err(|e| e.to_string()))
+        .collect()
 }
 
 fn facts(a: &AttemptRow, family: RoutineFamily) -> Facts {
@@ -70,7 +76,11 @@ fn replay(fixture: &str, expect: &str, family: RoutineFamily) -> Result<Outcome,
     let orders: Vec<Order> = lines(fixture)?;
     let want: Vec<Expect> = lines(expect)?;
     let mut got = Vec::new();
-    let mut out = Outcome { points: 0, unknown: 0, times_us: Vec::new() };
+    let mut out = Outcome {
+        points: 0,
+        unknown: 0,
+        times_us: Vec::new(),
+    };
     for o in &orders {
         let mut mem = Memory::default();
         for (n, a) in (1_u32..).zip(&o.attempts) {
@@ -111,7 +121,11 @@ fn replay(fixture: &str, expect: &str, family: RoutineFamily) -> Result<Outcome,
         }
     }
     if got.len() != want.len() {
-        return Err(format!("{fixture}: {} points, the Python build {}", got.len(), want.len()));
+        return Err(format!(
+            "{fixture}: {} points, the Python build {}",
+            got.len(),
+            want.len()
+        ));
     }
     for (g, w) in got.iter().zip(&want) {
         if g != w {
@@ -130,8 +144,16 @@ fn p95(mut v: Vec<f64>) -> f64 {
 #[test]
 fn replay_matches_the_python_build() -> Result<(), String> {
     for (fixture, expect, family) in [
-        ("replay-orders.jsonl", "replay-orders.expect-sphere.jsonl", RoutineFamily::Sphere),
-        ("replay-orders.jsonl", "replay-orders.expect-box.jsonl", RoutineFamily::Box),
+        (
+            "replay-orders.jsonl",
+            "replay-orders.expect-sphere.jsonl",
+            RoutineFamily::Sphere,
+        ),
+        (
+            "replay-orders.jsonl",
+            "replay-orders.expect-box.jsonl",
+            RoutineFamily::Box,
+        ),
         ("box-texts.jsonl", "box-texts.expect-box.jsonl", RoutineFamily::Box),
     ] {
         let o = replay(fixture, expect, family)?;

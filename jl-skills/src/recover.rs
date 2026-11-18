@@ -81,11 +81,19 @@ fn ask<R: Routine, Q: Request>(r: &mut R, q: Q) -> Result<Q::Reply, String> {
 }
 
 fn push_filters<R: Routine>(r: &mut R, s: &Shared) -> Result<(), String> {
-    ask(r, SetFilters { filters: s.filters.clone() })
+    ask(
+        r,
+        SetFilters {
+            filters: s.filters.clone(),
+        },
+    )
 }
 
 fn items_of(reply: Items) -> (Vec<BoxItem>, Option<usize>) {
-    let t = reply.target.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < reply.items.len());
+    let t = reply
+        .target
+        .and_then(|t| usize::try_from(t).ok())
+        .filter(|&t| t < reply.items.len());
     (reply.items, t)
 }
 
@@ -106,7 +114,10 @@ fn object(s: &Shared) -> Option<&ObjectModel> {
 }
 
 fn square(r: &Region, extra: f64) -> Square {
-    Square { center: r.center, half: [r.half[0] + extra, r.half[1] + extra] }
+    Square {
+        center: r.center,
+        half: [r.half[0] + extra, r.half[1] + extra],
+    }
 }
 
 const fn max_half(r: &Region) -> f64 {
@@ -114,7 +125,9 @@ const fn max_half(r: &Region) -> f64 {
 }
 
 fn relaxed(s: &Shared, items: &[BoxItem]) -> Option<BoxItem> {
-    let Some(ObjectModel::Box { size, faces, .. }) = object(s) else { return None };
+    let Some(ObjectModel::Box { size, faces, .. }) = object(s) else {
+        return None;
+    };
     let mut best = (f64::INFINITY, None);
     for it in items {
         let d = g::size_distance(it, *size, faces);
@@ -130,7 +143,14 @@ fn set_hint(s: &mut Shared, item: Option<BoxItem>) {
     s.filters.pick_item = item.map(|item| ItemHint { item, step });
 }
 
-fn points<R: Routine>(r: &mut R, key: &str, widen: f64, below: f64, above: f64, n: u32) -> Result<Vec<[f64; 3]>, String> {
+fn points<R: Routine>(
+    r: &mut R,
+    key: &str,
+    widen: f64,
+    below: f64,
+    above: f64,
+    n: u32,
+) -> Result<Vec<[f64; 3]>, String> {
     let req = CameraPoints {
         camera: "top".to_owned(),
         key: key.to_owned(),
@@ -158,8 +178,16 @@ fn obj(v: Value) -> Map<String, Value> {
 fn look_again<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts, task: Option<&dyn TaskModule>) -> Res {
     match x.family {
         Family::Box => {
-            let (items, target) = items_of(ask(r, Look { key: "pick".to_owned(), widen: SEARCH_EXTRA })?);
-            let it = target.and_then(|t| items.get(t).copied()).or_else(|| relaxed(s, &items));
+            let (items, target) = items_of(ask(
+                r,
+                Look {
+                    key: "pick".to_owned(),
+                    widen: SEARCH_EXTRA,
+                },
+            )?);
+            let it = target
+                .and_then(|t| items.get(t).copied())
+                .or_else(|| relaxed(s, &items));
             set_hint(s, it);
             push_filters(r, s)?;
             Ok(obj(json!({"found": it.is_some(), "items": items.len(),
@@ -178,16 +206,29 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     };
     let r0 = *s.state.radius0.get_or_insert(radius);
     let m0 = *s.state.mass0.get_or_insert(mass);
-    let (lo, hi) = task.and_then(|t| t.radius_band(r0)).unwrap_or((RADIUS_BAND.0 * r0, RADIUS_BAND.1 * r0));
+    let (lo, hi) = task
+        .and_then(|t| t.radius_band(r0))
+        .unwrap_or((RADIUS_BAND.0 * r0, RADIUS_BAND.1 * r0));
     let pts = points(r, "pick", SEARCH_EXTRA + 0.02, 0.08, 0.08, SEARCH_POINTS)?;
-    let near: Vec<[f64; 3]> = pts.iter().filter(|p| (p[2] - pick.surface_z).abs() < 0.03).copied().collect();
-    let support = if near.len() > 100 { g::fit_plane(&near, 20.0) } else { None };
+    let near: Vec<[f64; 3]> = pts
+        .iter()
+        .filter(|p| (p[2] - pick.surface_z).abs() < 0.03)
+        .copied()
+        .collect();
+    let support = if near.len() > 100 {
+        g::fit_plane(&near, 20.0)
+    } else {
+        None
+    };
     let excl: Vec<ExcludeSquare> = place.iter().map(|p| (p.center, max_half(p) + 0.03)).collect();
     let c0 = pick.center;
     let h0 = max_half(&pick);
     let half = h0 + SEARCH_EXTRA;
-    let inside: Vec<[f64; 3]> =
-        pts.iter().filter(|p| (p[0] - c0[0]).abs() < half && (p[1] - c0[1]).abs() < half).copied().collect();
+    let inside: Vec<[f64; 3]> = pts
+        .iter()
+        .filter(|p| (p[0] - c0[0]).abs() < half && (p[1] - c0[1]).abs() < half)
+        .copied()
+        .collect();
     let found = g::find_spheres(&inside, support.as_ref(), lo, hi, &excl);
     let mut out = obj(json!({
         "found": found.iter().take(4).map(|f| vec![g::round4(f.center[0]), g::round4(f.center[1]), g::round4(f.center[2]),
@@ -195,7 +236,12 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
         "plane": support.is_some(),
     }));
     let cheb = |sp: &g::Sphere| (sp.center[0] - c0[0]).abs().max((sp.center[1] - c0[1]).abs());
-    let rank = |sp: &g::Sphere| (u8::from(cheb(sp) >= h0), (sp.center[0] - c0[0]).hypot(sp.center[1] - c0[1]));
+    let rank = |sp: &g::Sphere| {
+        (
+            u8::from(cheb(sp) >= h0),
+            (sp.center[0] - c0[0]).hypot(sp.center[1] - c0[1]),
+        )
+    };
     let Some(best) = found.iter().min_by(|a, b| {
         let (ka, kb) = (rank(a), rank(b));
         ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
@@ -207,19 +253,37 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     if d < h0 && (best.radius - r0).abs() > ADOPT_RADIUS {
         let r_new = (best.radius * 2000.0).round_ties_even() / 2000.0;
         let m_new = m0 * (r_new / r0).powi(3);
-        ask(r, SetObject { radius: r_new, mass: m_new })?;
+        ask(
+            r,
+            SetObject {
+                radius: r_new,
+                mass: m_new,
+            },
+        )?;
         out.insert("radius_mm".to_owned(), json!((r_new * 1e4).round_ties_even() / 10.0));
     }
     let need = d + 0.03;
     if need > h0 {
-        ask(r, SetRegionHalf { key: "pick".to_owned(), half: [need, need] })?;
+        ask(
+            r,
+            SetRegionHalf {
+                key: "pick".to_owned(),
+                half: [need, need],
+            },
+        )?;
         out.insert("widen_m".to_owned(), json!((need * 1e3).round_ties_even() / 1e3));
     }
     s.filters.pick_zone = Some(Zone {
         squares: vec![square(&pick, 0.0)],
-        discs: vec![Disc { xy: [best.center[0], best.center[1]], radius: TARGET_DISC }],
+        discs: vec![Disc {
+            xy: [best.center[0], best.center[1]],
+            radius: TARGET_DISC,
+        }],
     });
-    s.filters.drop_zone = Some(Zone { squares: place.iter().map(|p| square(p, 0.02)).collect(), discs: Vec::new() });
+    s.filters.drop_zone = Some(Zone {
+        squares: place.iter().map(|p| square(p, 0.02)).collect(),
+        discs: Vec::new(),
+    });
     push_filters(r, s)?;
     ask(r, MarkSearchRegion)?;
     Ok(out)
@@ -238,13 +302,20 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             };
             let (first, first_target) = items_of(ask(r, req)?);
             let (items, target, how) = if first_target.is_none() {
-                let (behind, behind_target) =
-                    items_of(ask(r, LookBehind { key: "pick".to_owned(), widen: WRIST_WIDEN })?);
+                let (behind, behind_target) = items_of(ask(
+                    r,
+                    LookBehind {
+                        key: "pick".to_owned(),
+                        widen: WRIST_WIDEN,
+                    },
+                )?);
                 (behind, behind_target, "behind")
             } else {
                 (first, first_target, "wrist")
             };
-            let it = target.and_then(|t| items.get(t).copied()).or_else(|| relaxed(s, &items));
+            let it = target
+                .and_then(|t| items.get(t).copied())
+                .or_else(|| relaxed(s, &items));
             set_hint(s, it);
             push_filters(r, s)?;
             Ok(obj(json!({"found": it.is_some(), "how": how})))
@@ -266,7 +337,10 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
                     squares: vec![square(&pick, 0.0)],
                     discs: Vec::new(),
                 });
-                zone.discs.push(Disc { xy: [first.center[0], first.center[1]], radius: TARGET_DISC });
+                zone.discs.push(Disc {
+                    xy: [first.center[0], first.center[1]],
+                    radius: TARGET_DISC,
+                });
                 s.filters.pick_zone = Some(zone);
                 push_filters(r, s)?;
             }
@@ -284,7 +358,13 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
                 .and_then(|d| d.step.as_ref())
                 .and_then(|st| st.check_region.clone())
                 .unwrap_or_else(|| "place".to_owned());
-            let req = WristLook { key, widen: 0.0, near: None, arm: None, placed: true };
+            let req = WristLook {
+                key,
+                widen: 0.0,
+                near: None,
+                arm: None,
+                placed: true,
+            };
             let (_, target) = items_of(ask(r, req)?);
             if target.is_some() {
                 // the routine reports the step done on its next attempt
@@ -306,7 +386,10 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             let (items, _) = items_of(ask(r, req)?);
             let h = max_half(&place);
             s.mem.place_seen = items.iter().any(|i| {
-                (i.center[0] - place.center[0]).abs().max((i.center[1] - place.center[1]).abs()) < h
+                (i.center[0] - place.center[0])
+                    .abs()
+                    .max((i.center[1] - place.center[1]).abs())
+                    < h
             });
             Ok(obj(json!({"in_place": s.mem.place_seen})))
         }
@@ -316,8 +399,16 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
 // ------------------------------------------------------------------------------------------------ choices
 
 fn yaw_window<R: Routine>(r: &mut R, s: &mut Shared) -> Res {
-    s.filters.yaw_windows =
-        s.mem.yaw_windows.iter().map(|&(arm, center)| YawWindow { arm, center, half_width: YAW_HALF }).collect();
+    s.filters.yaw_windows = s
+        .mem
+        .yaw_windows
+        .iter()
+        .map(|&(arm, center)| YawWindow {
+            arm,
+            center,
+            half_width: YAW_HALF,
+        })
+        .collect();
     push_filters(r, s)?;
     let w: Vec<Value> = s
         .mem
@@ -336,7 +427,11 @@ fn other_arm<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
 }
 
 fn regrasp_deeper<R: Routine>(r: &mut R, s: &mut Shared) -> Res {
-    let step_depth = s.desc.as_ref().and_then(|d| d.step.as_ref()).map_or(0.03, |st| st.grip_depth);
+    let step_depth = s
+        .desc
+        .as_ref()
+        .and_then(|d| d.step.as_ref())
+        .map_or(0.03, |st| st.grip_depth);
     let d0 = *s.state.grip0.get_or_insert(step_depth);
     let depth = d0 + s.mem.grip_extra;
     ask(r, SetGripDepth { depth })?;
@@ -347,27 +442,51 @@ fn other_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure, x: &Facts) -> 
     let Some(place) = region(s, "place").copied() else {
         return Ok(obj(json!({"skipped": "no place region"})));
     };
-    if s.desc.as_ref().and_then(|d| d.step.as_ref()).is_some_and(|st| st.positions > 0) {
+    if s.desc
+        .as_ref()
+        .and_then(|d| d.step.as_ref())
+        .is_some_and(|st| st.positions > 0)
+    {
         return Ok(obj(json!({"skipped": "the place has fixed positions"})));
     }
     let pts = points(r, "place", 0.0, 0.03, 0.15, SPOT_POINTS)?;
-    let near: Vec<[f64; 3]> = pts.iter().filter(|p| (p[2] - place.surface_z).abs() < 0.004).copied().collect();
-    let support = if near.len() > 50 { g::fit_plane(&near, 20.0) } else { None };
+    let near: Vec<[f64; 3]> = pts
+        .iter()
+        .filter(|p| (p[2] - place.surface_z).abs() < 0.004)
+        .copied()
+        .collect();
+    let support = if near.len() > 50 {
+        g::fit_plane(&near, 20.0)
+    } else {
+        None
+    };
     let foot = match object(s) {
         Some(&ObjectModel::Box { size, .. }) => 0.5f64.mul_add(size[0].hypot(size[1]), SPOT_MARGIN),
         Some(&ObjectModel::Sphere { radius, .. }) => radius + SPOT_MARGIN,
         Some(ObjectModel::Unknown) | None => 0.02,
     };
     let failed_here = matches!(f.stage, Stage::Place | Stage::Transport);
-    let avoid: Vec<AvoidDisc> = if failed_here { vec![(place.center, 0.01)] } else { Vec::new() };
+    let avoid: Vec<AvoidDisc> = if failed_here {
+        vec![(place.center, 0.01)]
+    } else {
+        Vec::new()
+    };
     let spots = g::free_spots(&pts, support.as_ref(), place.center, place.half, foot, &avoid, 3);
     s.filters.prefer_spots.clone_from(&spots);
     if matches!(x.family, Family::Sphere) {
-        s.filters.exclude_spots =
-            if failed_here { vec![Disc { xy: place.center, radius: 0.006 }] } else { Vec::new() };
+        s.filters.exclude_spots = if failed_here {
+            vec![Disc {
+                xy: place.center,
+                radius: 0.006,
+            }]
+        } else {
+            Vec::new()
+        };
     }
     push_filters(r, s)?;
-    Ok(obj(json!({"spots": spots, "footprint_mm": (foot * 1e4).round_ties_even() / 10.0})))
+    Ok(obj(
+        json!({"spots": spots, "footprint_mm": (foot * 1e4).round_ties_even() / 10.0}),
+    ))
 }
 
 // ------------------------------------------------------------------------------------------------ clearing
@@ -381,7 +500,11 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
         }
         Some(Occupancy::Leftover) => {
             let item = ask(r, PlaceLeftover)?.item;
-            let to = s.desc.as_ref().and_then(|d| d.step.as_ref()).and_then(|st| st.clear_region.clone());
+            let to = s
+                .desc
+                .as_ref()
+                .and_then(|d| d.step.as_ref())
+                .and_then(|st| st.clear_region.clone());
             let (Some(item), Some(key)) = (item, to) else {
                 return Ok(obj(json!({"leftover": item.is_some()})));
             };
@@ -402,7 +525,13 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
 }
 
 fn clear_way<R: Routine>(r: &mut R, s: &Shared) -> Res {
-    let (items, target) = items_of(ask(r, Look { key: "pick".to_owned(), widen: 0.0 })?);
+    let (items, target) = items_of(ask(
+        r,
+        Look {
+            key: "pick".to_owned(),
+            widen: 0.0,
+        },
+    )?);
     let tgt = target
         .and_then(|t| items.get(t).copied())
         .or_else(|| s.filters.pick_item.map(|h| h.item))
@@ -415,11 +544,22 @@ fn clear_way<R: Routine>(r: &mut R, s: &Shared) -> Res {
         Some(ObjectModel::Sphere { .. } | ObjectModel::Unknown) | None => tgt.height,
     };
     let others: Vec<BoxItem> = items.iter().filter(|&&i| i != tgt).copied().collect();
-    let bl: Vec<BoxItem> = g::blockers(&tgt, &others, tgt.height.max(h_item) + 0.02).into_iter().copied().collect();
-    let aside = s.desc.as_ref().and_then(|d| d.step.as_ref()).and_then(|st| st.aside_region.clone());
+    let bl: Vec<BoxItem> = g::blockers(&tgt, &others, tgt.height.max(h_item) + 0.02)
+        .into_iter()
+        .copied()
+        .collect();
+    let aside = s
+        .desc
+        .as_ref()
+        .and_then(|d| d.step.as_ref())
+        .and_then(|st| st.aside_region.clone());
     let mut done = Vec::new();
     for b in bl.iter().take(PUSH_MAX) {
-        let req = PushAside { item: *b, away_from_y: tgt.center[1], dist: PUSH_DIST };
+        let req = PushAside {
+            item: *b,
+            away_from_y: tgt.center[1],
+            dist: PUSH_DIST,
+        };
         let (pushed, push_why) = step_of(ask(r, req)?);
         let (ok, why, how) = match (pushed, aside.clone()) {
             (false, Some(key)) => {
@@ -459,7 +599,10 @@ fn run_strategy<R: Routine>(
 #[must_use]
 pub const fn has_recovery(plan: &Plan, x: &Facts) -> bool {
     !matches!(x.family, Family::Other)
-        && !matches!(plan.strategy, Strategy::WaitClear | Strategy::Regrasp | Strategy::Settle | Strategy::GiveUp)
+        && !matches!(
+            plan.strategy,
+            Strategy::WaitClear | Strategy::Regrasp | Strategy::Settle | Strategy::GiveUp
+        )
 }
 
 /// The recovery code of a plan, run once against the live routine.

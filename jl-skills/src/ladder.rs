@@ -82,7 +82,12 @@ impl Strategy {
             Self::WaitClear => Action::WaitClear,
             Self::LookAgain | Self::WristLook => Action::ReplanToObserved,
             Self::Regrasp | Self::RegraspDeeper => Action::Regrasp,
-            Self::CheckPlace | Self::YawWindow | Self::OtherArm | Self::OtherSpot | Self::ClearSpot | Self::ClearWay
+            Self::CheckPlace
+            | Self::YawWindow
+            | Self::OtherArm
+            | Self::OtherSpot
+            | Self::ClearSpot
+            | Self::ClearWay
             | Self::Settle => Action::RetryStage,
             Self::GiveUp => Action::GiveUp,
         }
@@ -120,7 +125,10 @@ pub const fn ladder(f: &Failure) -> &'static [Strategy] {
 
 /// What the decision point and the routine say, beyond the failure text.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "independent facts of one decision point, read by name")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one decision point, read by name"
+)]
 pub struct Facts {
     /// The routine family.
     pub family: Family,
@@ -220,7 +228,12 @@ impl Plan {
     }
 
     const fn give_up(class: Class, confident: bool, why: GiveUpWhy) -> Self {
-        Self { strategy: S::GiveUp, class, confident, why: Some(why) }
+        Self {
+            strategy: S::GiveUp,
+            class,
+            confident,
+            why: Some(why),
+        }
     }
 }
 
@@ -260,7 +273,10 @@ fn yaw_bucket(yaw: f64) -> i64 {
     // |degrees / 30| is far inside i64 for any finite yaw; a non-finite yaw has no window (applicable() needs one)
     let b = (yaw.to_degrees() / 30.0).round_ties_even();
     if b.is_finite() && b.abs() < 1e9 {
-        #[expect(clippy::cast_possible_truncation, reason = "a rounded value checked to be finite and below 1e9")]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a rounded value checked to be finite and below 1e9"
+        )]
         #[expect(clippy::as_conversions, reason = "f64 -> i64 of a checked, rounded value")]
         let k = b as i64;
         k
@@ -338,5 +354,10 @@ pub fn plan(failure: &Failure, facts: &Facts, mem: &mut Memory) -> Plan {
         | S::Settle
         | S::GiveUp => {}
     }
-    Plan { strategy: s, class, confident: true, why: None }
+    Plan {
+        strategy: s,
+        class,
+        confident: true,
+        why: None,
+    }
 }

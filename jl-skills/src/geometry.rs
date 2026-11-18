@@ -42,15 +42,24 @@ impl Default for Lcg {
 impl Lcg {
     /// A draw in `0..n` (0 when `n` is 0).
     pub fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         let n64 = u64::try_from(n.max(1)).unwrap_or(u64::MAX);
         usize::try_from(self.0.wrapping_shr(33).checked_rem(n64).unwrap_or(0)).unwrap_or(0)
     }
 }
 
 /// Solves a small dense system `a x = b` by Gaussian elimination with partial pivoting; None when singular.
-#[expect(clippy::indexing_slicing, reason = "fixed N x N loops: every index is below N by the loop bounds")]
-#[expect(clippy::needless_range_loop, reason = "elimination reads one row while it writes another")]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "fixed N x N loops: every index is below N by the loop bounds"
+)]
+#[expect(
+    clippy::needless_range_loop,
+    reason = "elimination reads one row while it writes another"
+)]
 #[must_use]
 pub fn solve<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
     for col in 0..N {
@@ -153,12 +162,19 @@ pub fn fit_plane(pts: &[[f64; 3]], max_tilt_deg: f64) -> Option<Plane> {
     let mut best_n = 0_usize;
     for _ in 0..PLANE_ROUNDS {
         let picks = (rng.below(n_pts), rng.below(n_pts), rng.below(n_pts));
-        let (Some(p1), Some(p2), Some(p3)) = (pts.get(picks.0), pts.get(picks.1), pts.get(picks.2)) else { continue };
-        let Some((normal, offset)) = plane_from(p1, p2, p3) else { continue };
+        let (Some(p1), Some(p2), Some(p3)) = (pts.get(picks.0), pts.get(picks.1), pts.get(picks.2)) else {
+            continue;
+        };
+        let Some((normal, offset)) = plane_from(p1, p2, p3) else {
+            continue;
+        };
         if normal[2] < cos_max {
             continue;
         }
-        let cnt = pts.iter().filter(|p| (dot(&normal, p) + offset).abs() < PLANE_TOL).count();
+        let cnt = pts
+            .iter()
+            .filter(|p| (dot(&normal, p) + offset).abs() < PLANE_TOL)
+            .count();
         if cnt > best_n {
             best = Some((normal, offset));
             best_n = cnt;
@@ -182,7 +198,11 @@ pub fn fit_plane(pts: &[[f64; 3]], max_tilt_deg: f64) -> Option<Plane> {
     }
     let [a, b, c] = solve(ata, atz)?;
     let s = a.mul_add(a, b.mul_add(b, 1.0)).sqrt();
-    Some(Plane { normal: [-a / s, -b / s, 1.0 / s], d: -c / s, inliers: inl.len() })
+    Some(Plane {
+        normal: [-a / s, -b / s, 1.0 / s],
+        d: -c / s,
+        inliers: inl.len(),
+    })
 }
 
 fn add_outer4(m: &mut [[f64; 4]; 4], v: &mut [f64; 4], row: [f64; 4], y: f64) {
@@ -217,7 +237,12 @@ pub fn fit_sphere(pts: &[[f64; 3]], rmin: f64, rmax: f64) -> Option<Sphere> {
         for p in pts {
             let off = sub(p, &center);
             let dn = norm(&off).max(1e-9);
-            add_outer4(&mut jtj, &mut jtr, [-off[0] / dn, -off[1] / dn, -off[2] / dn, -1.0], -(dn - radius));
+            add_outer4(
+                &mut jtj,
+                &mut jtr,
+                [-off[0] / dn, -off[1] / dn, -off[2] / dn, -1.0],
+                -(dn - radius),
+            );
         }
         let step = solve(jtj, jtr)?;
         center = [center[0] + step[0], center[1] + step[1], center[2] + step[2]];
@@ -233,13 +258,21 @@ pub fn fit_sphere(pts: &[[f64; 3]], rmin: f64, rmax: f64) -> Option<Sphere> {
         return None;
     }
     let ss: f64 = pts.iter().map(|p| norm(&sub(p, &center)) - radius).map(|e| e * e).sum();
-    Some(Sphere { center, radius, points: pts.len(), rms: (ss / count_f64(pts.len())).sqrt() })
+    Some(Sphere {
+        center,
+        radius,
+        points: pts.len(),
+        rms: (ss / count_f64(pts.len())).sqrt(),
+    })
 }
 
 fn cell_of(x: f64, cell: f64) -> i64 {
     let k = (x / cell).floor();
     if k.is_finite() && k.abs() < 1e12 {
-        #[expect(clippy::cast_possible_truncation, reason = "a floored value checked to be finite and below 1e12")]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a floored value checked to be finite and below 1e12"
+        )]
         #[expect(clippy::as_conversions, reason = "f64 -> i64 of a checked, floored value")]
         let k = k as i64;
         k
@@ -295,7 +328,11 @@ pub fn find_spheres(
     let kept: Vec<[f64; 3]> = pts
         .iter()
         .filter(|p| plane.is_none_or(|pl| pl.height(p) > 0.003 && pl.height(p) < 0.05))
-        .filter(|p| exclude.iter().all(|(c, h)| !((p[0] - c[0]).abs() < *h && (p[1] - c[1]).abs() < *h)))
+        .filter(|p| {
+            exclude
+                .iter()
+                .all(|(c, h)| !((p[0] - c[0]).abs() < *h && (p[1] - c[1]).abs() < *h))
+        })
         .copied()
         .collect();
     if kept.len() < SPHERE_MIN_PTS {
@@ -303,7 +340,10 @@ pub fn find_spheres(
     }
     let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
     for (i, p) in kept.iter().enumerate() {
-        cells.entry((cell_of(p[0], SPHERE_CELL), cell_of(p[1], SPHERE_CELL))).or_default().push(i);
+        cells
+            .entry((cell_of(p[0], SPHERE_CELL), cell_of(p[1], SPHERE_CELL)))
+            .or_default()
+            .push(i);
     }
     let mut out = Vec::new();
     for comp in components(&cells) {
@@ -316,7 +356,9 @@ pub fn find_spheres(
         if blob.len() < SPHERE_MIN_PTS {
             continue;
         }
-        let Some(s) = fit_sphere(&blob, rmin, rmax) else { continue };
+        let Some(s) = fit_sphere(&blob, rmin, rmax) else {
+            continue;
+        };
         if s.rms > SPHERE_RMS {
             continue;
         }
@@ -372,7 +414,9 @@ pub fn free_spots(
     for p in pts {
         let ix = cell_of(p[0] - (cx - hx), SPOT_CELL);
         let iy = cell_of(p[1] - (cy - hy), SPOT_CELL);
-        let (Ok(ix), Ok(iy)) = (usize::try_from(ix), usize::try_from(iy)) else { continue };
+        let (Ok(ix), Ok(iy)) = (usize::try_from(ix), usize::try_from(iy)) else {
+            continue;
+        };
         if ix >= nx || iy >= ny {
             continue;
         }
@@ -440,16 +484,26 @@ pub fn size_distance(item: &BoxItem, size: [f64; 3], faces: &[u8]) -> f64 {
     for &hk in faces {
         let hk = usize::from(hk);
         let Some(&hgt) = size.get(hk) else { continue };
-        let mut rest: Vec<f64> = size.iter().enumerate().filter(|&(j, _)| j != hk).map(|(_, &v)| v).collect();
+        let mut rest: Vec<f64> = size
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != hk)
+            .map(|(_, &v)| v)
+            .collect();
         rest.sort_by(|a, b| b.total_cmp(a));
-        let (Some(&r0), Some(&r1)) = (rest.first(), rest.get(1)) else { continue };
+        let (Some(&r0), Some(&r1)) = (rest.first(), rest.get(1)) else {
+            continue;
+        };
         if (item.height - hgt).abs() > (0.3 * hgt).max(0.01) {
             continue;
         }
         if item.major > r0 + 0.03 || item.minor > r1 + 0.03 {
             continue;
         }
-        let d = 0.5f64.mul_add((item.major - r0).abs() + (item.minor - r1).abs(), (item.height - hgt).abs());
+        let d = 0.5f64.mul_add(
+            (item.major - r0).abs() + (item.minor - r1).abs(),
+            (item.height - hgt).abs(),
+        );
         best = best.min(d);
     }
     best

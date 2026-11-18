@@ -270,7 +270,7 @@ impl PyLibrary {
         self.answer(py, "monitor", || {
             let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
             let obs = Observation {
-                frames: conv::frames_view(&arrays),
+                frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };
@@ -293,7 +293,7 @@ impl PyLibrary {
         self.answer(py, "hold", || {
             let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
             let obs = Observation {
-                frames: conv::frames_view(&arrays),
+                frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };
@@ -321,7 +321,7 @@ impl PyLibrary {
                 check: CheckId::new(text(wid)?),
                 reason: text(reason)?,
                 obs: Observation {
-                    frames: conv::frames_view(&arrays),
+                    frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
                     sensors: conv::sensors(sensors),
                     stage: conv::stage(stage),
                 },
@@ -358,7 +358,7 @@ impl PyLibrary {
                 attempt: conv::attempt(att),
                 history: conv::history(history),
                 obs: Observation {
-                    frames: conv::frames_view(&arrays),
+                    frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
                     sensors: conv::sensors(sensors),
                     stage: conv::stage(stage),
                 },
@@ -627,6 +627,12 @@ impl PyHandChecker {
         d.set_item("gpu_forwards", s.gpu_forwards)?;
         d.set_item("gpu_failures", s.gpu_failures)?;
         Ok(d)
+    }
+
+    /// The confidence band `(lo, hi)`: confident iff `p < lo` or `p >= hi`.
+    const fn band(&self) -> (f64, f64) {
+        let b = self.0.band();
+        (b.lo().get(), b.hi().get())
     }
 
     /// Where the backbone runs (and on the CPU, why not on the GPU).

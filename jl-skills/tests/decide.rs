@@ -48,31 +48,62 @@ fn table_with_ball() -> Vec<[f64; 3]> {
             let th = f64::from(i) * std::f64::consts::TAU / 30.0;
             let ph = f64::from(j) * 0.1;
             let r = 0.0125;
-            pts.push([(r * ph.sin()).mul_add(th.cos(), 0.4), (r * ph.sin()).mul_add(th.sin(), 0.1), r.mul_add(ph.cos(), 0.0325)]);
+            pts.push([
+                (r * ph.sin()).mul_add(th.cos(), 0.4),
+                (r * ph.sin()).mul_add(th.sin(), 0.1),
+                r.mul_add(ph.cos(), 0.0325),
+            ]);
         }
     }
     pts
 }
 
 const fn item(x: f64, y: f64) -> BoxItem {
-    BoxItem { center: [x, y, 0.08], major: 0.06, minor: 0.04, height: 0.06, yaw: 0.0, cells: 120, partial: false }
+    BoxItem {
+        center: [x, y, 0.08],
+        major: 0.06,
+        minor: 0.04,
+        height: 0.06,
+        yaw: 0.0,
+        cells: 120,
+        partial: false,
+    }
 }
 
 impl Scripted {
     fn answer(&self, req: &RoutineRequest) -> RoutineReply {
         match req {
             RoutineRequest::Describe => RoutineReply::Description(self.desc.clone()),
-            RoutineRequest::LastAttempt => RoutineReply::Attempt(AttemptFacts { arm: Some(Arm::Left), approached: true }),
-            RoutineRequest::ArmPose(_) => RoutineReply::Pose(ToolPose { position: [0.4, 0.1, 0.2], yaw: 1.0 }),
-            RoutineRequest::Points(_) => RoutineReply::Points(PointCloud { points: Points(table_with_ball()) }),
+            RoutineRequest::LastAttempt => RoutineReply::Attempt(AttemptFacts {
+                arm: Some(Arm::Left),
+                approached: true,
+            }),
+            RoutineRequest::ArmPose(_) => RoutineReply::Pose(ToolPose {
+                position: [0.4, 0.1, 0.2],
+                yaw: 1.0,
+            }),
+            RoutineRequest::Points(_) => RoutineReply::Points(PointCloud {
+                points: Points(table_with_ball()),
+            }),
             RoutineRequest::Look(_) | RoutineRequest::WristLook(_) | RoutineRequest::LookBehind(_) => {
-                RoutineReply::Items(Items { items: vec![item(0.40, 0.10), item(0.33, 0.11)], target: Some(0) })
+                RoutineReply::Items(Items {
+                    items: vec![item(0.40, 0.10), item(0.33, 0.11)],
+                    target: Some(0),
+                })
             }
             RoutineRequest::VerifyPlace => RoutineReply::Verified(Verified { ok: false, item: None }),
-            RoutineRequest::PlaceLeftover => RoutineReply::Leftover(Leftover { item: Some(item(0.2, 0.2)) }),
-            RoutineRequest::PlaceOccupant => RoutineReply::Occupant(Occupant { item: Some(item(0.2, 0.2)), step: Some(1) }),
+            RoutineRequest::PlaceLeftover => RoutineReply::Leftover(Leftover {
+                item: Some(item(0.2, 0.2)),
+            }),
+            RoutineRequest::PlaceOccupant => RoutineReply::Occupant(Occupant {
+                item: Some(item(0.2, 0.2)),
+                step: Some(1),
+            }),
             RoutineRequest::PushAside(_) | RoutineRequest::MoveAside(_) | RoutineRequest::Relocate(_) => {
-                RoutineReply::Step(StepOutcome { ok: true, reason: String::new() })
+                RoutineReply::Step(StepOutcome {
+                    ok: true,
+                    reason: String::new(),
+                })
             }
             RoutineRequest::SetRegionHalf(_)
             | RoutineRequest::SetObject(_)
@@ -242,14 +273,24 @@ fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
         for line in text.lines() {
             let order: Order = serde_json::from_str(line).map_err(|e| e.to_string())?;
             let mut lib = Generic::new(None, None);
-            let mut routine = Scripted { desc: desc.clone(), ops: Vec::new() };
+            let mut routine = Scripted {
+                desc: desc.clone(),
+                ops: Vec::new(),
+            };
             for (n, a) in (1_u32..).zip(&order.attempts) {
                 if a.done {
                     continue;
                 }
                 let point = DecisionPoint {
-                    attempt: Attempt { n, reason: a.reason.clone(), ..Attempt::default() },
-                    verdict: Verdict { arm: Some(Arm::Left), ..Verdict::default() },
+                    attempt: Attempt {
+                        n,
+                        reason: a.reason.clone(),
+                        ..Attempt::default()
+                    },
+                    verdict: Verdict {
+                        arm: Some(Arm::Left),
+                        ..Verdict::default()
+                    },
                     ..DecisionPoint::default()
                 };
                 let t0 = Instant::now();

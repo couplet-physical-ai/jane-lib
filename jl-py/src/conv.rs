@@ -5,6 +5,7 @@ use jl_core::{
     MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Stage, Step, Verdict,
 };
 use numpy::{PyReadonlyArray3, PyUntypedArrayMethods};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde_json::{Map, Number, Value};
@@ -136,21 +137,23 @@ pub(crate) fn frame_arrays<'py>(frames: &Bound<'py, PyAny>) -> PyResult<Vec<(Str
     Ok(out)
 }
 
-/// Borrowed frames over the arrays from [`frame_arrays`] (no copy). Frames that are not HxWx3/4 are skipped.
-pub(crate) fn frames_view<'a>(arrays: &'a [(String, PyReadonlyArray3<'_, u8>)]) -> Frames<'a> {
+/// Borrowed frames over the arrays from [`frame_arrays`] (no copy).
+///
+/// # Errors
+/// A frame that is not `H x W x 3` or `H x W x 4` (`ValueError`, which the hooks count as `input`).
+pub(crate) fn frames_view<'a>(arrays: &'a [(String, PyReadonlyArray3<'_, u8>)]) -> PyResult<Frames<'a>> {
     let mut f = Frames::new();
     for (name, arr) in arrays {
-        let shape = arr.shape();
-        let (Some(&h), Some(&w), Some(&c)) = (shape.first(), shape.get(1), shape.get(2)) else {
-            continue;
+        let bad = |why: String| PyValueError::new_err(format!("frame {name}: {why}"));
+        let &[h, w, c] = arr.shape() else {
+            return Err(bad(format!("shape {:?}", arr.shape())));
         };
-        let Ok(ch) = Channels::from_count(c) else { continue };
-        let Ok(px) = arr.as_slice() else { continue };
-        if let Ok(frame) = Frame::new(h, w, ch, px) {
-            f.insert(jl_core::CameraId::new(name.clone()), frame);
-        }
+        let ch = Channels::from_count(c).map_err(|e| bad(e.to_string()))?;
+        let px = arr.as_slice().map_err(|e| bad(e.to_string()))?;
+        let frame = Frame::new(h, w, ch, px).map_err(|e| bad(e.to_string()))?;
+        f.insert(jl_core::CameraId::new(name.clone()), frame);
     }
-    f
+    Ok(f)
 }
 
 fn opt_f64(d: &Bound<'_, PyDict>, key: &str) -> Option<f64> {

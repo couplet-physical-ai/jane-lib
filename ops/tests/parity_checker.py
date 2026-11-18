@@ -1,8 +1,10 @@
 """Hand-checker parity: the Rust checker (jane_lib.HandChecker) vs the fit-time Python code on the same frames.
 
-    python tests/parity_checker.py --lab LAB_TREE --models MODELS_DIR FRAME.jpg ... [--device cpu|cuda] [--json OUT]
+    python ops/tests/parity_checker.py --lab LAB_TREE --ref MODULE --models MODELS_DIR FRAME.jpg ... [--device cpu|cuda]
+                                       [--json OUT]
 
-LAB_TREE: the robot lab tree (its learning/novel/judges.py is the fit-time code: HandJudge, r18, r18_prep).
+LAB_TREE: the robot lab tree; MODULE: the dotted name of its module with the fit-time hand checker (the class
+HandJudge and the functions r18, r18_prep; see ops/README.md).
 MODELS_DIR: the library package's models/ (hand_r1.json + resnet18.safetensors). Each frame is checked at its own
 size and at 640x480 (a full-size camera frame, the downscale path). Reports: resized images identical (bytes),
 max |feature difference|, max |p difference|, and confident-decision agreement.
@@ -10,6 +12,7 @@ max |feature difference|, max |p difference|, and confident-decision agreement.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import sys
 import time
@@ -21,6 +24,7 @@ import numpy as np
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--lab", required=True)
+    ap.add_argument("--ref", required=True, help="the lab tree's module with the fit-time hand checker")
     ap.add_argument("--models", required=True)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--json")
@@ -31,7 +35,7 @@ def main() -> int:
     from PIL import Image
 
     import jane_lib
-    from learning.novel import judges as J
+    J = importlib.import_module(a.ref)
 
     head = json.loads((Path(a.models) / "hand_r1.json").read_text())
     lo, hi = head["band"]

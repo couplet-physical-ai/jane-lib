@@ -499,7 +499,9 @@ impl Items {
     /// The target item (None when there is none or its index is out of range).
     #[must_use]
     pub fn target_item(&self) -> Option<BoxItem> {
-        self.target.and_then(|t| usize::try_from(t).ok()).and_then(|t| self.items.get(t).copied())
+        self.target
+            .and_then(|t| usize::try_from(t).ok())
+            .and_then(|t| self.items.get(t).copied())
     }
 }
 
@@ -718,16 +720,39 @@ mod tests {
     fn the_wire_is_flat() {
         assert_eq!(wire(Describe), r#"{"op":"describe"}"#);
         assert_eq!(wire(ArmPose { arm: Arm::Left }), r#"{"op":"arm_pose","arm":"Left"}"#);
-        assert_eq!(wire(Look { key: "pick".to_owned(), widen: 0.1 }), r#"{"op":"look","key":"pick","widen":0.1}"#);
+        assert_eq!(
+            wire(Look {
+                key: "pick".to_owned(),
+                widen: 0.1
+            }),
+            r#"{"op":"look","key":"pick","widen":0.1}"#
+        );
         assert_eq!(wire(MarkStepDone { step: 2 }), r#"{"op":"mark_step_done","step":2}"#);
-        let f = wire(SetFilters { filters: FilterSet { step: Some(1), ..FilterSet::default() } });
+        let f = wire(SetFilters {
+            filters: FilterSet {
+                step: Some(1),
+                ..FilterSet::default()
+            },
+        });
         assert!(f.starts_with(r#"{"op":"set_filters","filters":{"step":1,"#), "{f}");
         let back: Result<RoutineRequest, _> = serde_json::from_str(r#"{"op":"look","key":"pick","widen":0.1}"#);
-        assert_eq!(back.ok(), Some(RoutineRequest::Look(Look { key: "pick".to_owned(), widen: 0.1 })));
+        assert_eq!(
+            back.ok(),
+            Some(RoutineRequest::Look(Look {
+                key: "pick".to_owned(),
+                widen: 0.1
+            }))
+        );
         let bad: Result<RoutineRequest, _> = serde_json::from_str(r#"{"op":"look","key":"pick","widen":0.1,"x":1}"#);
         assert!(bad.is_err());
         let r: Result<RoutineReply, _> = serde_json::from_str(r#"{"kind":"items","items":[],"target":null}"#);
-        assert_eq!(r.ok(), Some(RoutineReply::Items(Items { items: Vec::new(), target: None })));
+        assert_eq!(
+            r.ok(),
+            Some(RoutineReply::Items(Items {
+                items: Vec::new(),
+                target: None
+            }))
+        );
         let old: Result<FilterSet, _> = serde_json::from_str(r#"{"done_step":1}"#);
         assert!(old.is_err());
     }
@@ -735,11 +760,20 @@ mod tests {
     #[test]
     fn a_wrong_kind_is_one_error() {
         assert_eq!(Look::reply(RoutineReply::Done), None);
-        assert!(Look::reply(RoutineReply::Items(Items { items: Vec::new(), target: None })).is_some());
+        assert!(
+            Look::reply(RoutineReply::Items(Items {
+                items: Vec::new(),
+                target: None
+            }))
+            .is_some()
+        );
         let e = Detached.ask(Describe);
         assert!(matches!(e, Err(AskError::Routine { op: "describe", .. })), "{e:?}");
         assert_eq!(e.err().map(|e| e.kind()), Some(ErrorKind::Bridge));
-        let e = AskError::UnexpectedReply { op: "look", got: RoutineReply::Done.kind() };
+        let e = AskError::UnexpectedReply {
+            op: "look",
+            got: RoutineReply::Done.kind(),
+        };
         assert_eq!(e.kind(), ErrorKind::UnexpectedReply);
         assert_eq!(e.to_string(), "look: unexpected reply done");
     }

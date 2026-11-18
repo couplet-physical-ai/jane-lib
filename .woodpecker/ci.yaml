@@ -1,0 +1,50 @@
+# Roadrunner CI (Woodpecker + Dagger, https://cicd.apps.exowatt.com): every pull request and every push to main.
+# This repo runs its CI on Roadrunner and does not deploy from it; check builds with `gh rr status|watch|logs`.
+# - rust: cargo fmt --check, clippy at max (-D warnings, workspace, all targets), the workspace tests, the vocabulary
+#   check and its self-test, the PTX check; then the native extension, the shim tests and the decision replay of the
+#   Rust port on the committed train fixture (the checker's backbone fetched and hash-checked by ops/fetch-backbone.py).
+# - wheel: the shipped x86_64 abi3 extension by ops/build-ext.sh (pinned zig / cargo-zigbuild, --locked, glibc 2.17,
+#   x86-64-v3), build id / git sha / toolchain / Cargo.lock sha256 embedded and printed, glibc floor checked, imported.
+# The steps are ops/ci.sh, which runs the same on any x86_64 Linux box. `$$` escapes `$` for Woodpecker.
+labels:
+  tier: "0"
+
+when:
+  - event: pull_request
+  - event: [push, manual]
+    branch: main
+
+steps:
+  - name: rust
+    image: bash
+    depends_on: []
+    environment:
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://192.168.56.43:4318/v1/logs
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: http/protobuf
+    commands:
+      - >-
+        ci-dagger v0.16.0 rust --src=. --repo=jane-lib
+        --kache=file:///etc/woodpecker/kache.env
+        --apt=python3-numpy --apt=python3-pil
+        --run='bash ops/ci.sh check'
+        --dep-cache=registry.dev.exowatt.com/cache
+        --dep-cache-password=file:///etc/woodpecker/zot-ci-cache
+        --test-workers=2
+
+  - name: wheel
+    image: bash
+    depends_on: []
+    environment:
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://192.168.56.43:4318/v1/logs
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: http/protobuf
+    commands:
+      - >-
+        ci-dagger v0.16.0 rust --src=. --repo=jane-lib
+        --kache=file:///etc/woodpecker/kache.env
+        --apt=python3-pip --apt=python3-numpy
+        --tools=cargo-zigbuild@0.23.4
+        --env=JL_GIT_SHA=$${CI_COMMIT_SHA}
+        --run='bash ops/ci.sh wheel'
+        --dep-cache=registry.dev.exowatt.com/cache
+        --dep-cache-password=file:///etc/woodpecker/zot-ci-cache
+        --test-workers=2

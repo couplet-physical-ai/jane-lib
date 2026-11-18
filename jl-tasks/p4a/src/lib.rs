@@ -67,11 +67,26 @@ impl TaskModule for P4a {
         }
         let mm = off_aim_mm(reason)?;
         Some(if mm <= CENTRING_GO_MM {
-            CheckRule { go_on: true, p: 0.85, confident: true, rule: "p4a:centred<=4mm".to_owned() }
+            CheckRule {
+                go_on: true,
+                p: 0.85,
+                confident: true,
+                rule: "p4a:centred<=4mm".to_owned(),
+            }
         } else if mm >= CENTRING_STOP_MM {
-            CheckRule { go_on: false, p: 0.15, confident: true, rule: "p4a:centred>=6mm".to_owned() }
+            CheckRule {
+                go_on: false,
+                p: 0.15,
+                confident: true,
+                rule: "p4a:centred>=6mm".to_owned(),
+            }
         } else {
-            CheckRule { go_on: true, p: 0.55, confident: false, rule: "p4a:centred:unsure".to_owned() }
+            CheckRule {
+                go_on: true,
+                p: 0.55,
+                confident: false,
+                rule: "p4a:centred:unsure".to_owned(),
+            }
         })
     }
 }

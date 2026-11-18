@@ -16,20 +16,25 @@ TARGET=x86_64-unknown-linux-gnu.2.17
 CPU=x86-64-v3
 out=${1:-dist/x86_64}
 
-z=$(zig version)
+z=$(zig version 2>/dev/null || python3 -m ziglang version)
 [ "$z" = "$ZIG_PIN" ] || { echo "zig $z, pinned $ZIG_PIN" >&2; exit 2; }
 zb=$(cargo-zigbuild --version | awk '{print $2}')
 [ "$zb" = "$ZIGBUILD_PIN" ] || { echo "cargo-zigbuild $zb, pinned $ZIGBUILD_PIN" >&2; exit 2; }
 
-dirty=$(git status --porcelain --untracked-files=no | head -c1)
-export JL_GIT_SHA="$(git rev-parse HEAD)${dirty:+-dirty}"
+if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  dirty=$(git status --porcelain --untracked-files=no | head -c1)
+  export JL_GIT_SHA="$(git rev-parse HEAD)${dirty:+-dirty}"
+  export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+else  # a checkout without .git (CI): the caller says which commit this is
+  [ -n "${JL_GIT_SHA:-}" ] || { echo "no .git and no JL_GIT_SHA" >&2; exit 2; }
+  export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+fi
 export JL_TARGET=$TARGET
 export JL_CPU=$CPU
 export JL_TOOLCHAIN="$(rustc -V | awk '{print $1, $2}'); zig $ZIG_PIN; cargo-zigbuild $ZIGBUILD_PIN"
 export JL_LOCK_SHA256=$(sha256sum Cargo.lock | cut -c1-64)
 export JL_BUILD_ID=$(printf '%s|%s|%s|%s|%s' "$JL_GIT_SHA" "$JL_TARGET" "$JL_CPU" "$JL_TOOLCHAIN" "$JL_LOCK_SHA256" \
     | sha256sum | cut -c1-16)
-export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export RUSTFLAGS="-C target-cpu=$CPU --remap-path-prefix=$PWD=/jane-lib --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 
 cargo zigbuild --locked --release -p jl-py --target "$TARGET"

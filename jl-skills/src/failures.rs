@@ -2,8 +2,8 @@
 //!
 //! This module is the only place in the library that reads failure text; everything after it matches on enums.
 
-use jl_core::FailureStage as Stage;
 use jl_core::FailureMap;
+use jl_core::FailureStage as Stage;
 use serde::Serialize;
 
 /// Why an attempt failed.
@@ -140,10 +140,30 @@ const PLAIN: &[(&str, Stage, Cause, Option<Occupancy>)] = &[
     ("nothing between the fingers", Stage::Lift, Cause::Slipped, None),
     ("slipped out", Stage::Lift, Cause::Slipped, None),
     ("no free spot", Stage::Place, Cause::Occupied, Some(Occupancy::NoSpot)),
-    ("no free position", Stage::Place, Cause::Occupied, Some(Occupancy::NoPosition)),
-    ("first position is taken", Stage::Place, Cause::Occupied, Some(Occupancy::PositionTaken)),
-    ("place is not empty", Stage::Place, Cause::Occupied, Some(Occupancy::Leftover)),
-    ("taken by another part", Stage::Place, Cause::Occupied, Some(Occupancy::OtherPart)),
+    (
+        "no free position",
+        Stage::Place,
+        Cause::Occupied,
+        Some(Occupancy::NoPosition),
+    ),
+    (
+        "first position is taken",
+        Stage::Place,
+        Cause::Occupied,
+        Some(Occupancy::PositionTaken),
+    ),
+    (
+        "place is not empty",
+        Stage::Place,
+        Cause::Occupied,
+        Some(Occupancy::Leftover),
+    ),
+    (
+        "taken by another part",
+        Stage::Place,
+        Cause::Occupied,
+        Some(Occupancy::OtherPart),
+    ),
     ("no collision-free release", Stage::Place, Cause::NoIk, None),
     ("placement not verified", Stage::Verify, Cause::NotVerified, None),
     ("cannot be slid aside", Stage::Reach, Cause::NoPath, None),
@@ -186,7 +206,10 @@ const CAPTION_STAGE: [(&str, Stage); 8] = [
 
 fn caption_stage(caption: &str, default: Stage) -> Stage {
     let cap = caption.to_ascii_lowercase();
-    CAPTION_STAGE.iter().find(|(w, _)| cap.contains(w)).map_or(default, |&(_, s)| s)
+    CAPTION_STAGE
+        .iter()
+        .find(|(w, _)| cap.contains(w))
+        .map_or(default, |&(_, s)| s)
 }
 
 fn label_stage(label: &str, caption: &str) -> Stage {
@@ -292,10 +315,21 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
                 | Cause::NotVerified
                 | Cause::Unknown => stage,
             };
-            return Failure { stage, cause, occupancy, label: String::new(), branch: branch.to_owned(), instant };
+            return Failure {
+                stage,
+                cause,
+                occupancy,
+                label: String::new(),
+                branch: branch.to_owned(),
+                instant,
+            };
         }
     }
-    let default = if instant { Stage::PerceptionMiss } else { Stage::Collision };
+    let default = if instant {
+        Stage::PerceptionMiss
+    } else {
+        Stage::Collision
+    };
     Failure {
         stage: caption_stage(caption, default),
         cause: Cause::Unknown,

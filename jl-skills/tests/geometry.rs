@@ -37,7 +37,11 @@ struct Case {
 const TOL: f64 = 1e-6;
 
 fn close(a: f64, b: f64, tol: f64, what: &str) -> Result<(), String> {
-    if (a - b).abs() <= tol { Ok(()) } else { Err(format!("{what}: {a} vs {b}")) }
+    if (a - b).abs() <= tol {
+        Ok(())
+    } else {
+        Err(format!("{what}: {a} vs {b}"))
+    }
 }
 
 #[test]
@@ -81,11 +85,20 @@ fn geometry_matches_the_python_build() -> Result<(), String> {
             }
         }
         if c.kind == "spots" {
-            let (Some(center), Some(half), Some(foot), Some(want)) = (c.center, c.half, c.footprint, c.expect_spots.as_ref())
+            let (Some(center), Some(half), Some(foot), Some(want)) =
+                (c.center, c.half, c.footprint, c.expect_spots.as_ref())
             else {
                 return Err(format!("case {i}: incomplete"));
             };
-            let got = free_spots(&c.points, plane.as_ref(), center, half, foot, c.avoid.as_deref().unwrap_or(&[]), 3);
+            let got = free_spots(
+                &c.points,
+                plane.as_ref(),
+                center,
+                half,
+                foot,
+                c.avoid.as_deref().unwrap_or(&[]),
+                3,
+            );
             if got.len() != want.len() {
                 return Err(format!("case {i}: spots {got:?} vs {want:?}"));
             }

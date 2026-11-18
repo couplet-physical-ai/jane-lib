@@ -181,7 +181,11 @@ impl Points {
                 for (slot, raw) in p.iter_mut().zip(xyz) {
                     *slot = f64::from(f32::from_le_bytes(*raw));
                 }
-                if p.iter().all(|v| v.is_finite()) { Ok(p) } else { Err(PointsWireError::NonFinite(i)) }
+                if p.iter().all(|v| v.is_finite()) {
+                    Ok(p)
+                } else {
+                    Err(PointsWireError::NonFinite(i))
+                }
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Self)
@@ -285,7 +289,11 @@ mod points_wire_tests {
             for k in 0..4_u32 {
                 let i = usize::try_from(n.wrapping_shr(18_u32.saturating_sub(k.saturating_mul(6))) & 63).unwrap_or(0);
                 let k = usize::try_from(k).unwrap_or(0);
-                s.push(if k <= keep { char::from(ABC.get(i).copied().unwrap_or(b'A')) } else { '=' });
+                s.push(if k <= keep {
+                    char::from(ABC.get(i).copied().unwrap_or(b'A'))
+                } else {
+                    '='
+                });
             }
         };
         for q in quads {
@@ -302,18 +310,22 @@ mod points_wire_tests {
     #[test]
     fn packed_and_listed_clouds_read_the_same() -> Result<(), String> {
         let pts = [[0.4_f32, 0.1, 0.02], [-1.5, 2.25, 0.0325], [3.0e-5, -0.0, 7.0]];
-        let packed: Points = serde_json::from_str(&format!("{{\"f32le\": \"{}\"}}", pack(&pts))).map_err(|e| e.to_string())?;
-        let listed: Points = serde_json::from_str(
-            &serde_json::to_string(&pts.map(|p| p.map(f64::from))).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let packed: Points =
+            serde_json::from_str(&format!("{{\"f32le\": \"{}\"}}", pack(&pts))).map_err(|e| e.to_string())?;
+        let listed: Points =
+            serde_json::from_str(&serde_json::to_string(&pts.map(|p| p.map(f64::from))).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         if packed != listed {
             return Err(format!("{packed:?} vs {listed:?}"));
         }
         // through a Value as well (the shim parses the reply into a Value first)
         let v = serde_json::json!({"f32le": pack(&pts)});
         let again: Points = serde_json::from_value(v).map_err(|e| e.to_string())?;
-        if again == listed { Ok(()) } else { Err("value path differs".to_owned()) }
+        if again == listed {
+            Ok(())
+        } else {
+            Err("value path differs".to_owned())
+        }
     }
 
     #[test]
@@ -330,7 +342,10 @@ mod points_wire_tests {
         assert_eq!(Points::from_f32le_base64("AA*A"), Err(PointsWireError::Base64(2)));
         assert_eq!(Points::from_f32le_base64("AA==AAAA"), Err(PointsWireError::Base64(2)));
         assert_eq!(Points::from_f32le_base64("AAAA"), Err(PointsWireError::Length(3)));
-        assert_eq!(Points::from_f32le_base64(&pack(&[[f32::NAN, 0.0, 0.0]])), Err(PointsWireError::NonFinite(0)));
+        assert_eq!(
+            Points::from_f32le_base64(&pack(&[[f32::NAN, 0.0, 0.0]])),
+            Err(PointsWireError::NonFinite(0))
+        );
         assert_eq!(Points::from_f32le_base64(""), Ok(Points(Vec::new())));
         assert!(serde_json::from_str::<Points>(r#"{"f64le": "AAAA"}"#).is_err());
         assert!(serde_json::from_str::<Points>("{}").is_err());

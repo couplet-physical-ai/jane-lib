@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use jl_core::{
     AcceptAnswer, AcceptQuery, Arm, ArmPose, Confidence, Decision, DecisionPoint, Describe, Frame, HoldAnswer,
-    HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind,
-    Routine, RoutineFamily as Family, RuleId,
+    HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId,
+    RetryKind, Routine, RoutineFamily as Family, RuleId,
 };
 
 use crate::failures::classify;
@@ -86,7 +86,10 @@ pub struct Generic {
 
 impl std::fmt::Debug for Generic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Generic").field("task", &self.task).field("ticks_since_hand", &self.ticks_since_hand).finish_non_exhaustive()
+        f.debug_struct("Generic")
+            .field("task", &self.task)
+            .field("ticks_since_hand", &self.ticks_since_hand)
+            .finish_non_exhaustive()
     }
 }
 
@@ -109,7 +112,11 @@ impl Generic {
         let model = self.hand.as_mut()?;
         let raw = model.raw(frame).ok()?;
         let h = self.gate.apply(raw);
-        self.ticks_since_hand = if h >= HAND_GATE { 0 } else { self.ticks_since_hand.saturating_add(1) };
+        self.ticks_since_hand = if h >= HAND_GATE {
+            0
+        } else {
+            self.ticks_since_hand.saturating_add(1)
+        };
         Some((h, model.band()))
     }
 
@@ -127,7 +134,11 @@ impl Generic {
         }
         let arm = verdict_arm.or(arm);
         let arm_yaw = match (approached, arm) {
-            (true, Some(a)) => routine.ask(ArmPose { arm: a }).ok().map(|p| p.yaw).filter(|y| y.is_finite()),
+            (true, Some(a)) => routine
+                .ask(ArmPose { arm: a })
+                .ok()
+                .map(|p| p.yaw)
+                .filter(|y| y.is_finite()),
             (true | false, _) => None,
         };
         Facts {
@@ -143,7 +154,10 @@ impl Generic {
     }
 }
 
-fn decision_of<R: Routine>(p: Plan, run: Option<impl FnOnce(&mut R) -> jl_core::Report + Send + 'static>) -> Decision<R> {
+fn decision_of<R: Routine>(
+    p: Plan,
+    run: Option<impl FnOnce(&mut R) -> jl_core::Report + Send + 'static>,
+) -> Decision<R> {
     let reflex = ReflexId::new(p.reflex());
     let kind = match p.strategy {
         Strategy::GiveUp => {
@@ -176,24 +190,37 @@ impl<R: Routine + 'static> Library<R> for Generic {
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {
         // A sure answer or none: below the band no hand, at or above HAND_GATE a hand; in between no answer (the
         // supervisor keeps going, or asks its slower layer when it has one).
-        let Some((h, (lo, _))) = self.hand_now(obs) else { return Ok(None) };
+        let Some((h, (lo, _))) = self.hand_now(obs) else {
+            return Ok(None);
+        };
         if (lo..HAND_GATE).contains(&h) {
             return Ok(None);
         }
         let p = prob(h);
         Ok(Some(MonitorAnswer {
-            probs: MonitorProbs { continue_: prob(1.0 - h), pause: p, abort_stage: Prob::ZERO },
+            probs: MonitorProbs {
+                continue_: prob(1.0 - h),
+                pause: p,
+                abort_stage: Prob::ZERO,
+            },
             hand: Some(p),
             confident: true,
         }))
     }
 
     fn hold(&mut self, obs: &Observation<'_>) -> HookResult<HoldAnswer> {
-        Ok(<Self as Library<R>>::monitor(self, obs)?.map(|m| HoldAnswer { hand: m.hand, confident: true }))
+        Ok(<Self as Library<R>>::monitor(self, obs)?.map(|m| HoldAnswer {
+            hand: m.hand,
+            confident: true,
+        }))
     }
 
     fn accept(&mut self, query: &AcceptQuery<'_>, _routine: &mut R) -> HookResult<AcceptAnswer<R>> {
-        let Some(rule) = self.task.as_ref().and_then(|t| t.accept(query.check.as_str(), &query.reason)) else {
+        let Some(rule) = self
+            .task
+            .as_ref()
+            .and_then(|t| t.accept(query.check.as_str(), &query.reason))
+        else {
             return Ok(None);
         };
         Ok(Some(AcceptAnswer {
@@ -217,7 +244,8 @@ impl<R: Routine + 'static> Library<R> for Generic {
             let mut s = lock(&self.shared);
             plan(&f, &facts, &mut s.mem)
         };
-        let run = has_recovery(&p, &facts).then(|| recovery::<R>(Arc::clone(&self.shared), p, f, facts, self.task.clone()));
+        let run =
+            has_recovery(&p, &facts).then(|| recovery::<R>(Arc::clone(&self.shared), p, f, facts, self.task.clone()));
         Ok(Some(decision_of(p, run)))
     }
 
