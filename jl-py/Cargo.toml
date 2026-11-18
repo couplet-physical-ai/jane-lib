@@ -20,6 +20,7 @@ crate-type = ["cdylib", "rlib"]
 jl-core = { workspace = true }
 jl-r1 = { workspace = true }
 jl-skills = { workspace = true }
+jl-task-p4a = { workspace = true }
 serde_json = { workspace = true }
 pyo3 = { workspace = true, features = ["extension-module"] }
 numpy = { workspace = true }

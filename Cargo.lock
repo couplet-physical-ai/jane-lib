@@ -36,6 +36,7 @@ dependencies = [
  "jl-core",
  "jl-r1",
  "jl-skills",
+ "jl-task-p4a",
  "numpy",
  "pyo3",
  "serde_json",
