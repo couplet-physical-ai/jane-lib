@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use jl_core::Radians;
 use jl_skills::geometry::{AvoidDisc, find_spheres, fit_plane, free_spots};
 use serde::Deserialize;
 
@@ -52,7 +53,7 @@ fn geometry_matches_the_python_build() -> Result<(), String> {
     let z0 = 0.02;
     for (i, c) in cases.iter().enumerate() {
         let near: Vec<[f64; 3]> = c.points.iter().filter(|p| (p[2] - z0).abs() < 0.004).copied().collect();
-        let plane = fit_plane(&near, 20.0);
+        let plane = fit_plane(&near, Radians::from_degrees(20.0));
         match (&plane, &c.expect_plane) {
             (Some(p), Some(w)) => {
                 for (a, b) in p.normal.iter().zip(&w.normal) {

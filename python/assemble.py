@@ -29,7 +29,7 @@ def common(dst: Path, models: Path) -> None:
     (dst / "models").mkdir()
     (dst / "library" / "__init__.py").write_text("")
     shutil.copy2(HERE / "bridge.py", dst / "library" / "bridge.py")
-    shutil.copy2(HERE / "package" / "test_r1.py", dst / "library" / "test_r1.py")
+    shutil.copy2(HERE / "package" / "test_library.py", dst / "library" / "test_library.py")
     head = models / "hand.json" if (models / "hand.json").exists() else models / "hand_r1.json"
     shutil.copyfile(head, dst / "models" / "hand.json")
     shutil.copyfile(models / "resnet18.safetensors", dst / "models" / "resnet18.safetensors")
@@ -43,13 +43,14 @@ def main() -> None:
     a = ap.parse_args()
     py = a.out / "generic-py"
     common(py, a.models)
-    shutil.copy2(HERE / "package" / "r1_py.py", py / "library" / "r1.py")
-    shutil.copytree(HERE / "jl_generic", py / "library" / "jl_generic", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(HERE / "package" / "generic_py.py", py / "library" / "r1.py")   # r1.py: the supervisor's slot name
+    for pkg in ("jl_generic", "jl_tasks"):
+        shutil.copytree(HERE / pkg, py / "library" / pkg, ignore=shutil.ignore_patterns("__pycache__"))
     print(f"{py} sha {files_sha(py)}")
     if a.so is not None:
         rs = a.out / "generic-rs"
         common(rs, a.models)
-        shutil.copy2(HERE / "package" / "r1_rs.py", rs / "library" / "r1.py")
+        shutil.copy2(HERE / "package" / "generic_rs.py", rs / "library" / "r1.py")   # the supervisor's slot name
         shutil.copyfile(a.so, rs / "library" / "jane_lib.abi3.so")
         print(f"{rs} sha {files_sha(rs)}")
 

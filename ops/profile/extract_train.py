@@ -1,8 +1,8 @@
-"""Build the profiling replay set from the training shift logs (P4a, runs/lineage-*/shared/day-*/ only).
+"""Build the profiling replay set from the training shift logs (P4a, the training days' shared logs only).
 
-    python3 ops/profile/extract_train.py --days DAYS.jsonl --runs /data/jane-hegemon/runs --out DIR [--max-ticks N]
+    python3 ops/profile/extract_train.py --days DAYS.jsonl --runs RUNS_DIR --out DIR [--max-ticks N]
 
-DAYS.jsonl: one row per training shift ({"dir": "lineage-K/shared/day-.../P4a-...", "dup": bool}), the miner's list.
+DAYS.jsonl: one row per training shift ({"dir": "<path under RUNS_DIR>/P4a-...", "dup": bool}), the miner's list.
 Writes DIR/shifts.jsonl (per shift, in time order: every monitor / hold / accept / decide call the supervisor made,
 with its sensors and stage; a decide carries its attempt and the index of the routine's last event before it) and
 DIR/frames/NNNN_{top,wrist_l,wrist_r}.jpg: every full-resolution camera triple the shifts logged (the frame pool; the

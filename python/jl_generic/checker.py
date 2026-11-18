@@ -2,13 +2,19 @@
 
 Network: the frozen ImageNet ResNet-18 (512 features, `models/resnet18.safetensors`) and a logistic head
 (`models/hand.json`: coef, intercept, band, side). Input: RGB, bilinear resize to short side `side`, ImageNet
-normalisation, no crop. The gate keeps the running minimum `b` of the raw probability over the last WINDOW ticks
-(capped at B_MAX) once MIN_TICKS ticks are in, and answers `(p - b) / (1 - b)`: a constant bias of an unfamiliar
-bench is removed, a hand entering the view still rises above it.
+normalisation, no crop. Runs on the CPU unless asked otherwise (as the Rust build does); the device is recorded in the
+library's version.
+
+The gate keeps the running minimum `b` of the raw probability over the last WINDOW ticks it learned from (capped at
+B_MAX, once MIN_TICKS ticks are in), and answers `(p - b) / (1 - b)`: a constant bias of an unfamiliar bench is
+removed, a hand entering the view still rises above it. It learns only from monitor ticks (never a hold) whose gated
+answer is below HAND_GATE and that come more than QUIET_TICKS after a hand was seen, so a hand that stays in view is
+never learned as background.
 """
 from __future__ import annotations
 
 import json
+import math
 import struct
 from collections import deque
 from pathlib import Path
@@ -17,19 +23,39 @@ import numpy as np
 
 WINDOW = 30
 MIN_TICKS = 5
-B_MAX = 0.6
+B_MAX = 0.3
+HAND_GATE = 0.65
+QUIET_TICKS = 9          # = ladder.HAND_RECENT_TICKS
+NEVER = 2 ** 32 - 1      # ticks since a hand: never seen
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+
+class CheckerError(Exception):
+    """The checker could not answer (`kind`: "checker" or "non_finite")."""
+
+    def __init__(self, kind: str, text: str):
+        super().__init__(text)
+        self.kind = kind
 
 
 class Gate:
     def __init__(self):
         self.hist: deque = deque(maxlen=WINDOW)
+        self.since_hand = NEVER
 
-    def __call__(self, p: float) -> float:
-        b = min(min(self.hist), B_MAX) if len(self.hist) >= MIN_TICKS else 0.0
-        self.hist.append(p)
-        return max(0.0, min(1.0, (p - b) / (1.0 - b)))
+    def baseline(self) -> float:
+        return min(min(self.hist), B_MAX) if len(self.hist) >= MIN_TICKS else 0.0
+
+    def apply(self, p: float, learn: bool) -> float:
+        """The gated probability of a raw one; `learn`: a monitor tick (a hold never teaches the gate)."""
+        b = self.baseline()
+        h = max(0.0, min(1.0, (p - b) / (1.0 - b)))
+        hand = h >= HAND_GATE
+        self.since_hand = 0 if hand else min(self.since_hand + 1, NEVER)
+        if learn and not hand and self.since_hand > QUIET_TICKS:
+            self.hist.append(p)
+        return h
 
 
 def read_safetensors(path: Path) -> dict:
@@ -50,7 +76,7 @@ def read_safetensors(path: Path) -> dict:
 
 
 class HandChecker:
-    def __init__(self, models: Path, threads: int = 2):
+    def __init__(self, models: Path, threads: int = 2, device: str = "cpu"):
         import torch
         import torchvision
 
@@ -68,7 +94,7 @@ class HandChecker:
         bad = [k for k in res.missing_keys if not k.endswith("num_batches_tracked")] + list(res.unexpected_keys)
         if bad:
             raise ValueError(f"backbone tensors do not match: {bad[:4]}")
-        self.dev = "cuda" if torch.cuda.is_available() else "cpu"
+        self.dev = str(device)
         self.net = net.eval().to(self.dev)
 
     def prep(self, rgb):
@@ -83,8 +109,15 @@ class HandChecker:
         return torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))[None]
 
     def raw(self, rgb) -> float:
+        """P(hand) before the gate; CheckerError when the frame cannot be read or the answer is not finite."""
         import torch
 
-        with torch.no_grad():
-            f = self.net(self.prep(rgb).to(self.dev))[0].float().cpu().numpy()
-        return float(1.0 / (1.0 + np.exp(-(f @ self.coef + self.b))))
+        try:
+            with torch.no_grad():
+                f = self.net(self.prep(rgb).to(self.dev))[0].float().cpu().numpy()
+            z = float(f @ self.coef + self.b)
+        except Exception as e:  # noqa: BLE001 - a malformed frame, a model error
+            raise CheckerError("checker", repr(e)[:300]) from e
+        if not math.isfinite(z):
+            raise CheckerError("non_finite", f"logit {z}")
+        return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))

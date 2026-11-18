@@ -33,8 +33,8 @@ pub enum Cause {
     OffAim,
     /// No grasp with the fingers clear of the fixture.
     FixtureBlocked,
-    /// The place is taken.
-    Occupied,
+    /// The place is taken (by what).
+    Occupied(Occupancy),
     /// The placement check did not see the item placed.
     NotVerified,
     /// The routine raised.
@@ -60,7 +60,7 @@ impl Cause {
             Self::Slipped => "slipped",
             Self::OffAim => "off_aim",
             Self::FixtureBlocked => "fixture_blocked",
-            Self::Occupied => "occupied",
+            Self::Occupied(_) => "occupied",
             Self::NotVerified => "not_verified",
             Self::RoutineError => "routine_error",
             Self::Unknown => "unknown",
@@ -90,17 +90,15 @@ pub struct Failure {
     pub stage: Stage,
     /// The cause.
     pub cause: Cause,
-    /// What took the place (occupied only).
-    pub occupancy: Option<Occupancy>,
     /// The motion's label, when the text names one.
-    pub label: String,
+    pub label: Option<String>,
     /// The id of a routine branch that was skipped, when the text carries one.
-    pub branch: String,
+    pub branch: Option<String>,
     /// The attempt ended before any motion.
     pub instant: bool,
 }
 
-/// A failure class: what ladders and the memory are indexed by.
+/// A failure class: what ladders and the memory are indexed by (an occupied place's class includes what took it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Class(pub Stage, pub Cause);
 
@@ -127,52 +125,40 @@ const HEADS: [(&str, Cause); 4] = [
     ("capacity check failed (", Cause::Capacity),
 ];
 
-const PLAIN: &[(&str, Stage, Cause, Option<Occupancy>)] = &[
-    ("only partly seen", Stage::PerceptionMiss, Cause::PartlySeen, None),
-    ("found at the pick", Stage::PerceptionMiss, Cause::NotSeen, None),
-    ("not seen at the pick", Stage::PerceptionMiss, Cause::NotSeen, None),
-    ("not found at the pick", Stage::PerceptionMiss, Cause::NotSeen, None),
-    ("fixture walls", Stage::Grasp, Cause::FixtureBlocked, None),
-    ("no arm reaches", Stage::Reach, Cause::NoIk, None),
-    ("pre-grasp unreachable", Stage::Approach, Cause::NoIk, None),
-    ("grasp missed", Stage::Grasp, Cause::Missed, None),
-    ("off the aim", Stage::Grasp, Cause::OffAim, None),
-    ("nothing between the fingers", Stage::Lift, Cause::Slipped, None),
-    ("slipped out", Stage::Lift, Cause::Slipped, None),
-    ("no free spot", Stage::Place, Cause::Occupied, Some(Occupancy::NoSpot)),
-    (
-        "no free position",
-        Stage::Place,
-        Cause::Occupied,
-        Some(Occupancy::NoPosition),
-    ),
+const PLAIN: &[(&str, Stage, Cause)] = &[
+    ("only partly seen", Stage::PerceptionMiss, Cause::PartlySeen),
+    ("found at the pick", Stage::PerceptionMiss, Cause::NotSeen),
+    ("not seen at the pick", Stage::PerceptionMiss, Cause::NotSeen),
+    ("not found at the pick", Stage::PerceptionMiss, Cause::NotSeen),
+    ("fixture walls", Stage::Grasp, Cause::FixtureBlocked),
+    ("no arm reaches", Stage::Reach, Cause::NoIk),
+    ("pre-grasp unreachable", Stage::Approach, Cause::NoIk),
+    ("grasp missed", Stage::Grasp, Cause::Missed),
+    ("off the aim", Stage::Grasp, Cause::OffAim),
+    ("nothing between the fingers", Stage::Lift, Cause::Slipped),
+    ("slipped out", Stage::Lift, Cause::Slipped),
+    ("no free spot", Stage::Place, Cause::Occupied(Occupancy::NoSpot)),
+    ("no free position", Stage::Place, Cause::Occupied(Occupancy::NoPosition)),
     (
         "first position is taken",
         Stage::Place,
-        Cause::Occupied,
-        Some(Occupancy::PositionTaken),
+        Cause::Occupied(Occupancy::PositionTaken),
     ),
-    (
-        "place is not empty",
-        Stage::Place,
-        Cause::Occupied,
-        Some(Occupancy::Leftover),
-    ),
+    ("place is not empty", Stage::Place, Cause::Occupied(Occupancy::Leftover)),
     (
         "taken by another part",
         Stage::Place,
-        Cause::Occupied,
-        Some(Occupancy::OtherPart),
+        Cause::Occupied(Occupancy::OtherPart),
     ),
-    ("no collision-free release", Stage::Place, Cause::NoIk, None),
-    ("placement not verified", Stage::Verify, Cause::NotVerified, None),
-    ("cannot be slid aside", Stage::Reach, Cause::NoPath, None),
-    ("push failed", Stage::Reach, Cause::NoPath, None),
-    ("nowhere to set the front item down", Stage::Reach, Cause::NoPath, None),
-    ("cannot be moved", Stage::Reach, Cause::NoPath, None),
-    ("trajectory timeout", Stage::Collision, Cause::Stopped, None),
-    (" trip", Stage::Collision, Cause::Stopped, None),
-    ("raised", Stage::Collision, Cause::RoutineError, None),
+    ("no collision-free release", Stage::Place, Cause::NoIk),
+    ("placement not verified", Stage::Verify, Cause::NotVerified),
+    ("cannot be slid aside", Stage::Reach, Cause::NoPath),
+    ("push failed", Stage::Reach, Cause::NoPath),
+    ("nowhere to set the front item down", Stage::Reach, Cause::NoPath),
+    ("cannot be moved", Stage::Reach, Cause::NoPath),
+    ("trajectory timeout", Stage::Collision, Cause::Stopped),
+    (" trip", Stage::Collision, Cause::Stopped),
+    ("raised", Stage::Collision, Cause::RoutineError),
 ];
 
 const LABEL_STAGE: [(&str, Stage); 15] = [
@@ -265,6 +251,7 @@ fn labelled<'a>(text: &'a str, low: &'a str) -> Option<(&'a str, &'a str, Cause)
 #[must_use]
 pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
     let (branch, text) = strip_branch(reason.trim());
+    let branch = (!branch.is_empty()).then(|| branch.to_owned());
     let low = text.to_ascii_lowercase();
     if let Some((label, rest, cause)) = labelled(text, &low) {
         let cause = match cause {
@@ -282,7 +269,7 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
             | Cause::Slipped
             | Cause::OffAim
             | Cause::FixtureBlocked
-            | Cause::Occupied
+            | Cause::Occupied(_)
             | Cause::NotVerified
             | Cause::RoutineError
             | Cause::Unknown) => other,
@@ -290,13 +277,12 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
         return Failure {
             stage: label_stage(label, caption),
             cause,
-            occupancy: None,
-            label: label.to_owned(),
-            branch: branch.to_owned(),
+            label: Some(label.to_owned()),
+            branch,
             instant,
         };
     }
-    for &(sub, stage, cause, occupancy) in PLAIN {
+    for &(sub, stage, cause) in PLAIN {
         if low.contains(sub) {
             let stage = match cause {
                 Cause::RoutineError | Cause::Stopped => caption_stage(caption, stage),
@@ -311,16 +297,15 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
                 | Cause::Slipped
                 | Cause::OffAim
                 | Cause::FixtureBlocked
-                | Cause::Occupied
+                | Cause::Occupied(_)
                 | Cause::NotVerified
                 | Cause::Unknown => stage,
             };
             return Failure {
                 stage,
                 cause,
-                occupancy,
-                label: String::new(),
-                branch: branch.to_owned(),
+                label: None,
+                branch,
                 instant,
             };
         }
@@ -333,9 +318,8 @@ pub fn classify(reason: &str, caption: &str, instant: bool) -> Failure {
     Failure {
         stage: caption_stage(caption, default),
         cause: Cause::Unknown,
-        occupancy: None,
-        label: String::new(),
-        branch: branch.to_owned(),
+        label: None,
+        branch,
         instant,
     }
 }

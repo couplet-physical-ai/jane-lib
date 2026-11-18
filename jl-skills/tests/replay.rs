@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use jl_core::{Arm, RoutineFamily};
+use jl_core::{Action, Arm, Radians, RoutineFamily};
 use jl_skills::failures::{Cause, classify};
-use jl_skills::ladder::{Facts, MAX_DECISIONS, Memory, Strategy, ladder, plan};
+use jl_skills::ladder::{Facts, MAX_DECISIONS, Memory, Plan, Strategy, ladder, plan};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +57,7 @@ fn facts(a: &AttemptRow, family: RoutineFamily) -> Facts {
     Facts {
         family,
         arm: a.arm.as_deref().and_then(|s| Arm::parse(s).ok()),
-        arm_yaw: a.yaw_deg.map(f64::to_radians),
+        arm_yaw: a.yaw_deg.map(Radians::from_degrees),
         approached: a.approached,
         hand_recent: false,
         has_clear_region: boxy,
@@ -99,22 +99,27 @@ fn replay(fixture: &str, expect: &str, family: RoutineFamily) -> Result<Outcome,
             got.push(Expect {
                 order: o.order.clone(),
                 n,
-                key: p.class.key(),
-                strategy: p.strategy.as_str().to_owned(),
-                action: p.strategy.action().as_str().to_owned(),
-                confident: p.confident,
+                key: p.class().key(),
+                strategy: p.strategy().map_or("give_up", |s| s.as_str()).to_owned(),
+                action: p
+                    .strategy()
+                    .map_or(Action::GiveUp, Strategy::action)
+                    .as_str()
+                    .to_owned(),
+                confident: p.confidence().is_confident(),
             });
-            // the same failure again and again reaches a give-up within the ladder's length plus one
+            // the same failure again and again reaches a give-up within the ladder's length plus two (the give-up
+            // itself and one more, as the Python build counts it)
             let mut m2 = Memory::default();
-            let bound = ladder(&f).len().saturating_add(2);
+            let bound = ladder(&f).len().saturating_add(3);
             let mut gave_up = false;
             for _ in 0..=MAX_DECISIONS {
-                if matches!(plan(&f, &x, &mut m2).strategy, Strategy::GiveUp) {
+                if matches!(plan(&f, &x, &mut m2), Plan::GiveUp { .. }) {
                     gave_up = true;
                     break;
                 }
             }
-            let used = usize::try_from(m2.decisions.count()).unwrap_or(usize::MAX);
+            let used = usize::try_from(m2.decisions()).unwrap_or(usize::MAX);
             if !gave_up || used > bound {
                 return Err(format!("{}: no give-up within {bound} for {:?}", o.order, a.reason));
             }
@@ -165,7 +170,7 @@ fn replay_matches_the_python_build() -> Result<(), String> {
             return Err(format!("{fixture}: planning p95 {t:.1} us"));
         }
         std::fs::write(
-            std::env::temp_dir().join(format!("jl-replay-{fixture}-{family:?}.txt")),
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("jl-replay-{fixture}-{family:?}.txt")),
             format!("points {} unknown {} plan p95 {t:.2} us\n", o.points, o.unknown),
         )
         .map_err(|e| e.to_string())?;

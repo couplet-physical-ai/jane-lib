@@ -1,6 +1,10 @@
 """Recovery code: carries a plan out against the live routine through the bridge, after the supervisor's back-off and
 before the next attempt. It only plans, looks, adjusts the routine's parameters (the candidate filters) or runs the
-routine's own looking and clearing moves; it never commands a joint."""
+routine's own looking and clearing moves; it never commands a joint.
+
+What it did is a report: {"strategy": name, ...what it measured and changed} (lengths in metres, angles in radians), or
+{"strategy": name, "skipped": why}, or {"strategy": name, "error": kind, "text": text} when the bridge failed (the
+error is counted). The same reports as the Rust build's `RecoveryReport`."""
 from __future__ import annotations
 
 import math
@@ -11,16 +15,63 @@ from . import geometry as G
 from .failures import Failure, Occupancy, Stage
 from .ladder import Family, Facts, Memory, Plan, Strategy
 
-SEARCH_EXTRA = 0.13     # m round the pick region searched for a moved or dropped item
-WRIST_WIDEN = 0.06      # m
-TARGET_DISC = 0.03      # m: the located item's disc kept by the pick filter
+PICK, PLACE, TOP_CAMERA = "pick", "place", "top"
+SEARCH_EXTRA = 0.13         # m round the pick region searched for a moved or dropped item
+SEARCH_MARGIN = 0.02        # m: the camera points of a sphere search reach this much further
+SEARCH_BAND = 0.08          # m kept below and above the pick surface
+SUPPORT_BAND = 0.03         # m: points this close to the pick surface are fitted as its plane
+SUPPORT_MIN_POINTS = 100
+SUPPORT_MAX_TILT_DEG = 20.0
+PLACE_MARGIN = 0.03         # m: the place region is left out of a sphere search with this margin
+WRIST_WIDEN = 0.06          # m
+TARGET_DISC = 0.03          # m: the located item's disc kept by the pick filter
+DROP_MARGIN = 0.02          # m: the drop zone round the place region
 RADIUS_BAND = (0.55, 1.4)   # a sphere's measured radius may differ from the routine's by these factors
-ADOPT_RADIUS = 0.002    # m: adopt a measured radius this far from the routine's
-SPOT_MARGIN = 0.005     # m round an item's footprint
-PUSH_MAX = 2            # blocking items pushed per recovery
-PUSH_DIST = 0.14        # m
+ADOPT_RADIUS = 0.002        # m: adopt a measured radius this far from the routine's
+RADIUS_STEP = 0.0005        # m: an adopted radius is rounded to this step
+WIDEN_MARGIN = 0.03         # m: a widened pick region reaches this far past the found item
+DEFAULT_GRIP = 0.03         # m: the grip depth when the routine does not say
+SPOT_MARGIN = 0.005         # m round an item's footprint
+DEFAULT_FOOTPRINT = 0.02    # m: an item of unknown shape
+SPOT_BELOW, SPOT_ABOVE = 0.03, 0.15   # m kept below / above the place surface for a free-spot search
+SPOT_SURFACE_BAND = 0.004   # m: points this close to the place surface are fitted as its plane
+SPOT_MIN_POINTS = 50
+FAILED_SPOT_AVOID = 0.01    # m: the place centre is avoided by this much after a failure there
+FAILED_SPOT_EXCLUDE = 0.006  # m: sphere routines leave the place centre out by this much after a failure there
+SPOTS = 3
+PUSH_MAX = 2                # blocking items pushed per recovery
+PUSH_DIST = 0.14            # m
+BLOCK_MARGIN = 0.02         # m: a blocking item stands this much above the target
 SEARCH_POINTS = 20000
 SPOT_POINTS = 15000
+YAW_HALF = math.radians(50.0)
+ERROR_TEXT_MAX = 300
+
+# the reply kind each request is answered with
+REPLY = {"describe": "description", "last_attempt": "attempt", "arm_pose": "pose", "points": "points",
+         "look": "items", "wrist_look": "items", "look_behind": "items", "verify_place": "verified",
+         "place_leftover": "leftover", "place_occupant": "occupant", "set_region_half": "done", "set_object": "done",
+         "set_grip_depth": "done", "set_filters": "done", "mark_search_region": "done", "mark_step_done": "done",
+         "push_aside": "step", "move_aside": "step", "relocate": "step"}
+
+
+class AskError(Exception):
+    """A request the routine did not answer as asked (`kind`: "bridge" or "unexpected_reply")."""
+
+    def __init__(self, kind: str, text: str):
+        super().__init__(text)
+        self.kind = kind
+
+
+def ask(call, req: dict) -> dict:
+    """One request and its reply; AskError when the routine raised or answered with another kind."""
+    op = req["op"]
+    r = call(req)
+    if not isinstance(r, dict) or r.get("kind") == "error":
+        raise AskError("bridge", f"{op}: {(r or {}).get('reason') if isinstance(r, dict) else r}")
+    if r.get("kind") != REPLY[op]:
+        raise AskError("unexpected_reply", f"{op}: unexpected reply {r.get('kind')}")
+    return r
 
 
 def arm_name(a: str | None) -> str | None:
@@ -29,17 +80,15 @@ def arm_name(a: str | None) -> str | None:
 
 
 class Ctx:
-    """The library's state the recovery code reads and changes: the routine's description, the filter set, the
-    library's own notes on the object, the task module, and the call into the bridge."""
+    """The library's state the recovery code reads and changes: the routine's description, the step's filter set and
+    memory, the library's own notes on the object, the task module, and the call into the bridge."""
 
-    def __init__(self, call, desc: dict, filters: dict, state: dict, task_mod):
-        self.call, self.desc, self.filters, self.state, self.task_mod = call, desc, filters, state, task_mod
+    def __init__(self, call, desc: dict, filters: dict, state: dict, mem: Memory, task_mod, step):
+        self.call, self.desc, self.filters, self.state, self.mem, self.task_mod, self.step_index = (
+            call, desc, filters, state, mem, task_mod, step)
 
     def ask(self, req: dict) -> dict:
-        r = self.call(req)
-        if not isinstance(r, dict) or r.get("kind") == "error":
-            raise RuntimeError(str((r or {}).get("reason") if isinstance(r, dict) else r))
-        return r
+        return ask(self.call, req)
 
     def region(self, key: str) -> dict | None:
         return (self.desc.get("regions") or {}).get(key)
@@ -55,8 +104,9 @@ def _square(reg: dict, extra: float = 0.0) -> dict:
     return {"center": list(reg["center"]), "half": [reg["half"][0] + extra, reg["half"][1] + extra]}
 
 
-def _items(r: dict) -> tuple[list, int | None]:
-    return list(r.get("items") or []), r.get("target")
+def _target(r: dict):
+    items, t = list(r.get("items") or []), r.get("target")
+    return items[t] if isinstance(t, int) and 0 <= t < len(items) else None
 
 
 def _relaxed(ctx: Ctx, items: list) -> dict | None:
@@ -71,15 +121,18 @@ def _relaxed(ctx: Ctx, items: list) -> dict | None:
     return items[k_best] if math.isfinite(best) else None
 
 
+def _target_of(ctx: Ctx, r: dict):
+    t = _target(r)
+    return (t if t is not None else _relaxed(ctx, list(r.get("items") or []))), t is not None
+
+
 def _hint(ctx: Ctx, item: dict | None) -> None:
-    ctx.filters["pick_item"] = None if item is None else {"item": item, "step": int(ctx.step().get("index") or 0)}
+    ctx.filters["pick_item"] = None if item is None else {"item": item, "step": ctx.step_index or 0}
 
 
 def _points(ctx: Ctx, key: str, widen: float, below: float, above: float, n: int) -> np.ndarray:
-    r = ctx.ask({"op": "points", "camera": "top", "key": key, "widen": widen, "below": below, "above": above,
+    r = ctx.ask({"op": "points", "camera": TOP_CAMERA, "key": key, "widen": widen, "below": below, "above": above,
                  "max_points": n})
-    if r.get("kind") != "points":
-        raise RuntimeError("unexpected reply to points")
     return G.unpack_points(r.get("points"))
 
 
@@ -87,56 +140,58 @@ def _points(ctx: Ctx, key: str, widen: float, below: float, above: float, n: int
 def look_again(ctx: Ctx, f: Failure, x: Facts) -> dict:
     """The pole camera over the pick region widened by SEARCH_EXTRA: find the item by shape, tell the routine where."""
     if x.family is Family.BOX:
-        items, target = _items(ctx.ask({"op": "look", "key": "pick", "widen": SEARCH_EXTRA}))
-        it = items[target] if target is not None else _relaxed(ctx, items)
+        r = ctx.ask({"op": "look", "key": PICK, "widen": SEARCH_EXTRA})
+        it, routine = _target_of(ctx, r)
         _hint(ctx, it)
         ctx.push_filters()
-        return {"found": it is not None, "items": len(items), "how": "routine" if target is not None else "size"}
+        return {"found": it is not None, "items": len(r.get("items") or []), "how": "routine" if routine else "size"}
     return sphere_search(ctx)
 
 
 def sphere_search(ctx: Ctx) -> dict:
-    pick, place = ctx.region("pick"), ctx.region("place")
+    pick, place = ctx.region(PICK), ctx.region(PLACE)
     obj = ctx.desc.get("object") or {}
-    if pick is None or obj.get("kind") != "sphere":
-        return {"skipped": "no pick station"}
+    if pick is None:
+        return {"skipped": "no_pick_region"}
+    if obj.get("kind") != "sphere":
+        return {"skipped": "not_a_sphere"}
     r0 = float(ctx.state.setdefault("radius0", float(obj["radius"])))
     m0 = float(ctx.state.setdefault("mass0", float(obj["mass"])))
-    lo, hi = ctx.task_mod.radius_band(r0) if ctx.task_mod is not None else (RADIUS_BAND[0] * r0, RADIUS_BAND[1] * r0)
-    pts = _points(ctx, "pick", SEARCH_EXTRA + 0.02, 0.08, 0.08, SEARCH_POINTS)
-    z0 = pick["surface_z"]
-    near = pts[np.abs(pts[:, 2] - z0) < 0.03]
-    plane = G.fit_plane(near) if len(near) > 100 else None
-    excl = [((place["center"][0], place["center"][1]), max(place["half"]) + 0.03)] if place else []
+    band = ctx.task_mod.radius_band(r0) if ctx.task_mod is not None else None
+    lo, hi = band if band is not None else (r0 * RADIUS_BAND[0], r0 * RADIUS_BAND[1])
+    pts = _points(ctx, PICK, SEARCH_EXTRA + SEARCH_MARGIN, SEARCH_BAND, SEARCH_BAND, SEARCH_POINTS)
+    near = pts[np.abs(pts[:, 2] - pick["surface_z"]) < SUPPORT_BAND]
+    plane = G.fit_plane(near, SUPPORT_MAX_TILT_DEG) if len(near) > SUPPORT_MIN_POINTS else None
+    excl = [((place["center"][0], place["center"][1]), max(place["half"]) + PLACE_MARGIN)] if place else []
     c0 = pick["center"]
     h0 = max(pick["half"])
     half = h0 + SEARCH_EXTRA
     inside = pts[(np.abs(pts[:, 0] - c0[0]) < half) & (np.abs(pts[:, 1] - c0[1]) < half)]
     found = G.find_spheres(inside, plane, lo, hi, exclude=excl)
-    out = {"found": [[round(v, 4) for v in s.center] + [round(1e3 * s.radius, 1)] for s in found[:4]],
+    out = {"found": [[G.round4(v) for v in s.center] + [G.round4(s.radius)] for s in found[:4]],
            "plane": plane is not None}
     if not found:
         return out
 
-    def rank(s):
-        d = max(abs(s.center[0] - c0[0]), abs(s.center[1] - c0[1]))
-        return (0 if d < h0 else 1, math.hypot(s.center[0] - c0[0], s.center[1] - c0[1]))
-    s = min(found, key=rank)
-    out["item"] = [round(v, 4) for v in s.center]
-    d = max(abs(s.center[0] - c0[0]), abs(s.center[1] - c0[1]))
+    def cheb(s):
+        return max(abs(s.center[0] - c0[0]), abs(s.center[1] - c0[1]))
+
+    s = min(found, key=lambda s: (0 if cheb(s) < h0 else 1, math.hypot(s.center[0] - c0[0], s.center[1] - c0[1])))
+    d = cheb(s)
     if d < h0 and abs(s.radius - r0) > ADOPT_RADIUS:
-        r_new = round(s.radius * 2000) / 2000.0
+        r_new = round(s.radius / RADIUS_STEP) * RADIUS_STEP
         ctx.ask({"op": "set_object", "radius": r_new, "mass": m0 * (r_new / r0) ** 3})
-        out["radius_mm"] = round(1e3 * r_new, 1)
-    need = d + 0.03
+        out["radius"] = G.round4(r_new)
+    need = d + WIDEN_MARGIN
     if need > h0:
-        ctx.ask({"op": "set_region_half", "key": "pick", "half": [need, need]})
-        out["widen_m"] = round(need, 3)
+        ctx.ask({"op": "set_region_half", "key": PICK, "half": [need, need]})
+        out["widen"] = round(need * 1e3) / 1e3
     ctx.filters["pick_zone"] = {"squares": [_square(pick)], "discs": [{"xy": [s.center[0], s.center[1]],
                                                                        "radius": TARGET_DISC}]}
-    ctx.filters["drop_zone"] = {"squares": [_square(place, 0.02)] if place else [], "discs": []}
+    ctx.filters["drop_zone"] = {"squares": [_square(place, DROP_MARGIN)] if place else [], "discs": []}
     ctx.push_filters()
     ctx.ask({"op": "mark_search_region"})
+    out["item"] = [G.round4(v) for v in s.center]
     return out
 
 
@@ -145,21 +200,21 @@ def wrist_look(ctx: Ctx, f: Failure, x: Facts) -> dict:
     if x.family is Family.BOX:
         hint = ctx.filters.get("pick_item")
         near = None if hint is None else hint["item"]["center"][:2]
-        items, target = _items(ctx.ask({"op": "wrist_look", "key": "pick", "widen": WRIST_WIDEN, "near": near,
-                                        "arm": None, "placed": False}))
+        r = ctx.ask({"op": "wrist_look", "key": PICK, "widen": WRIST_WIDEN, "near": near, "arm": None,
+                     "placed": False})
         how = "wrist"
-        if target is None:
-            items, target = _items(ctx.ask({"op": "look_behind", "key": "pick", "widen": WRIST_WIDEN}))
+        if _target(r) is None:
+            r = ctx.ask({"op": "look_behind", "key": PICK, "widen": WRIST_WIDEN})
             how = "behind"
-        it = items[target] if target is not None else _relaxed(ctx, items)
+        it, _ = _target_of(ctx, r)
         _hint(ctx, it)
         ctx.push_filters()
         return {"found": it is not None, "how": how}
-    pick = ctx.region("pick")
+    pick = ctx.region(PICK)
     if pick is None or x.arm is None:
-        return {"skipped": "no pick station or arm"}
-    items, _ = _items(ctx.ask({"op": "wrist_look", "key": "pick", "widen": WRIST_WIDEN, "near": list(pick["center"]),
-                               "arm": arm_name(x.arm), "placed": False}))
+        return {"skipped": "no_pick_region_or_arm"}
+    items = ctx.ask({"op": "wrist_look", "key": PICK, "widen": WRIST_WIDEN, "near": list(pick["center"]),
+                     "arm": arm_name(x.arm), "placed": False}).get("items") or []
     if items:
         zone = ctx.filters.get("pick_zone") or {"squares": [_square(pick)], "discs": []}
         zone = {"squares": zone["squares"], "discs": [*zone["discs"], {"xy": items[0]["center"][:2],
@@ -169,149 +224,150 @@ def wrist_look(ctx: Ctx, f: Failure, x: Facts) -> dict:
     return {"found": bool(items)}
 
 
-def check_place(ctx: Ctx, f: Failure, x: Facts, mem: Memory) -> dict:
+def check_place(ctx: Ctx, f: Failure, x: Facts) -> dict:
     """A second view of the place (a wrist camera): when the item is there, the step is done."""
     if x.family is Family.BOX:
-        key = ctx.step().get("check_region") or "place"
-        _, target = _items(ctx.ask({"op": "wrist_look", "key": key, "widen": 0.0, "near": None, "arm": None,
-                                    "placed": True}))
-        if target is not None:   # the routine reports the step done on its next attempt
-            ctx.ask({"op": "mark_step_done", "step": int(ctx.step().get("index") or 0)})
-        return {"in_place": target is not None}
-    place = ctx.region("place")
+        key = ctx.step().get("check_region") or PLACE
+        r = ctx.ask({"op": "wrist_look", "key": key, "widen": 0.0, "near": None, "arm": None, "placed": True})
+        in_place = _target(r) is not None
+        if in_place:   # the routine reports the step done on its next attempt
+            ctx.ask({"op": "mark_step_done", "step": ctx.step_index or 0})
+        return {"in_place": in_place}
+    place = ctx.region(PLACE)
     if place is None or x.arm is None:
-        return {"skipped": "no place station or arm"}
-    items, _ = _items(ctx.ask({"op": "wrist_look", "key": "place", "widen": 0.0, "near": list(place["center"]),
-                               "arm": arm_name(x.arm), "placed": True}))
+        return {"skipped": "no_place_region_or_arm"}
+    items = ctx.ask({"op": "wrist_look", "key": PLACE, "widen": 0.0, "near": list(place["center"]),
+                     "arm": arm_name(x.arm), "placed": True}).get("items") or []
     c, h = place["center"], max(place["half"])
-    mem.place_seen = any(max(abs(i["center"][0] - c[0]), abs(i["center"][1] - c[1])) < h for i in items)
-    return {"in_place": mem.place_seen}
+    in_place = any(max(abs(i["center"][0] - c[0]), abs(i["center"][1] - c[1])) < h for i in items)
+    if in_place:
+        ctx.mem.place_seen = True
+    return {"in_place": in_place}
 
 
 # ------------------------------------------------------------------------------------------------ choices
-def yaw_window(ctx: Ctx, f: Failure, x: Facts, mem: Memory) -> dict:
-    ctx.filters["yaw_windows"] = [{"arm": arm_name(a), "center": y, "half_width": math.radians(50.0)}
-                                  for a, y in mem.yaw_windows]
+def yaw_window(ctx: Ctx, f: Failure, x: Facts) -> dict:
+    ws = list(ctx.mem.yaw_windows)
+    ctx.filters["yaw_windows"] = [{"arm": arm_name(a), "center": y, "half_width": YAW_HALF} for a, y in ws]
     ctx.push_filters()
-    return {"windows_deg": [[a, round(math.degrees(y), 1)] for a, y in mem.yaw_windows]}
+    return {"windows": [[arm_name(a), G.round4(y)] for a, y in ws]}
 
 
 def other_arm(ctx: Ctx, f: Failure, x: Facts) -> dict:
     other = "right" if x.arm == "left" else "left"
     ctx.filters["arm_first"] = arm_name(other)
     ctx.push_filters()
-    return {"arm_first": other}
+    return {"arm_first": arm_name(other)}
 
 
-def regrasp_deeper(ctx: Ctx, f: Failure, x: Facts, mem: Memory) -> dict:
-    d0 = float(ctx.state.setdefault("grip0", float(ctx.step().get("grip_depth") or 0.03)))
-    ctx.ask({"op": "set_grip_depth", "depth": d0 + mem.grip_extra})
-    return {"grip_depth_m": round(d0 + mem.grip_extra, 4)}
+def regrasp_deeper(ctx: Ctx, f: Failure, x: Facts) -> dict:
+    st = ctx.step()
+    d0 = float(ctx.state.setdefault("grip0", float(st["grip_depth"]) if st.get("grip_depth") is not None
+                                    else DEFAULT_GRIP))
+    depth = d0 + ctx.mem.grip_extra
+    ctx.ask({"op": "set_grip_depth", "depth": depth})
+    return {"grip_depth": G.round4(depth)}
 
 
 def other_spot(ctx: Ctx, f: Failure, x: Facts) -> dict:
     """Free spots in the place region from the pole camera; the routine tries them first."""
-    place = ctx.region("place")
+    place = ctx.region(PLACE)
     if place is None:
-        return {"skipped": "no place region"}
+        return {"skipped": "no_place_region"}
     if int(ctx.step().get("positions") or 0) > 0:
-        return {"skipped": "the place has fixed positions"}
-    pts = _points(ctx, "place", 0.0, 0.03, 0.15, SPOT_POINTS)
-    near = pts[np.abs(pts[:, 2] - place["surface_z"]) < 0.004]
-    plane = G.fit_plane(near) if len(near) > 50 else None
+        return {"skipped": "fixed_positions"}
+    pts = _points(ctx, PLACE, 0.0, SPOT_BELOW, SPOT_ABOVE, SPOT_POINTS)
+    near = pts[np.abs(pts[:, 2] - place["surface_z"]) < SPOT_SURFACE_BAND]
+    plane = G.fit_plane(near, SUPPORT_MAX_TILT_DEG) if len(near) > SPOT_MIN_POINTS else None
     obj = ctx.desc.get("object") or {}
     if obj.get("kind") == "box":
         foot = 0.5 * math.hypot(obj["size"][0], obj["size"][1]) + SPOT_MARGIN
     elif obj.get("kind") == "sphere":
         foot = float(obj["radius"]) + SPOT_MARGIN
     else:
-        foot = 0.02
+        foot = DEFAULT_FOOTPRINT
     failed_here = f.stage in (Stage.PLACE, Stage.TRANSPORT)
-    avoid = [((place["center"][0], place["center"][1]), 0.01)] if failed_here else []
-    spots = G.free_spots(pts, plane, place["center"], place["half"], foot, avoid=avoid)
-    ctx.filters["prefer_spots"] = [list(s) for s in spots]
+    avoid = [((place["center"][0], place["center"][1]), FAILED_SPOT_AVOID)] if failed_here else []
+    spots = [list(s) for s in G.free_spots(pts, plane, place["center"], place["half"], foot, avoid=avoid, n=SPOTS)]
+    ctx.filters["prefer_spots"] = spots
     if x.family is Family.SPHERE:
-        ctx.filters["exclude_spots"] = [{"xy": list(place["center"]), "radius": 0.006}] if failed_here else []
+        ctx.filters["exclude_spots"] = ([{"xy": list(place["center"]), "radius": FAILED_SPOT_EXCLUDE}]
+                                        if failed_here else [])
     ctx.push_filters()
-    return {"spots": [list(s) for s in spots], "footprint_mm": round(1e3 * foot, 1)}
+    return {"spots": spots, "footprint": G.round4(foot)}
 
 
 # ------------------------------------------------------------------------------------------------ clearing
-def clear_spot(ctx: Ctx, f: Failure, x: Facts, mem: Memory) -> dict:
+def clear_spot(ctx: Ctx, f: Failure, x: Facts) -> dict:
     occ = f.occupancy
     if occ is Occupancy.POSITION_TAKEN:
-        ctx.filters["skip_positions"] = list(mem.skip_positions)
+        ctx.filters["skip_positions"] = list(ctx.mem.skip_positions)
         ctx.push_filters()
-        return {"skip_positions": list(mem.skip_positions)}
+        return {"skip_positions": list(ctx.mem.skip_positions)}
     if occ is Occupancy.LEFTOVER:
         it = ctx.ask({"op": "place_leftover"}).get("item")
         to = ctx.step().get("clear_region")
         if it is None or not to:
             return {"leftover": it is not None}
         mv = ctx.ask({"op": "move_aside", "item": it, "key": to})
-        return {"leftover": True, "moved": mv.get("ok"), "why": mv.get("reason")}
+        return {"leftover": True, "moved": bool(mv["ok"]), "why": str(mv["reason"])}
     if occ is Occupancy.OTHER_PART:
         r = ctx.ask({"op": "place_occupant"})
         if r.get("item") is None or r.get("step") is None:
             return {"occupant": False}
         mv = ctx.ask({"op": "relocate", "item": r["item"], "step": int(r["step"])})
-        return {"occupant": True, "to_step": r["step"], "moved": mv.get("ok"), "why": mv.get("reason")}
-    return {"skipped": "nothing to clear"}
+        return {"occupant": True, "to_step": int(r["step"]), "moved": bool(mv["ok"]), "why": str(mv["reason"])}
+    return {"skipped": "nothing_to_clear"}
 
 
 def clear_way(ctx: Ctx, f: Failure, x: Facts) -> dict:
     """Taller items in front of the item: the routine's own sideways push, else its own move to the aside region."""
-    items, target = _items(ctx.ask({"op": "look", "key": "pick", "widen": 0.0}))
-    if target is not None:
-        tgt = items[target]
-    elif ctx.filters.get("pick_item") is not None:
+    r = ctx.ask({"op": "look", "key": PICK, "widen": 0.0})
+    items = list(r.get("items") or [])
+    tgt = _target(r)
+    if tgt is None and ctx.filters.get("pick_item") is not None:
         tgt = ctx.filters["pick_item"]["item"]
-    else:
+    if tgt is None:
         part = [i for i in items if i.get("partial")]
         tgt = max(part, key=lambda i: i["cells"]) if part else None
     if tgt is None:
         return {"target": False}
     obj = ctx.desc.get("object") or {}
     h_item = min(obj["size"]) if obj.get("kind") == "box" else tgt["height"]
-    others = [i for i in items if i is not tgt and i != tgt]
-    bl = G.blockers(tgt, others, max(tgt["height"], h_item) + 0.02)
+    others = [i for i in items if i != tgt]
+    bl = G.blockers(tgt, others, max(tgt["height"], h_item) + BLOCK_MARGIN, ctx.desc.get("robot_xy"))
     aside = ctx.step().get("aside_region")
     done = []
     for b in bl[:PUSH_MAX]:
         mv = ctx.ask({"op": "push_aside", "item": b, "away_from_y": tgt["center"][1], "dist": PUSH_DIST})
         how = "push"
-        if not mv.get("ok") and aside:
+        if not mv["ok"] and aside:
             mv = ctx.ask({"op": "move_aside", "item": b, "key": aside})
             how = "move"
-        done.append({"how": how, "ok": mv.get("ok"), "why": mv.get("reason")})
+        done.append({"how": how, "ok": bool(mv["ok"]), "why": str(mv["reason"])})
     return {"target": True, "cleared": done}
 
 
-def run_for(plan: Plan, f: Failure, x: Facts, mem: Memory, ctx: Ctx):
-    """The recovery callable for a plan (None: the supervisor action alone)."""
+TABLE = {
+    Strategy.LOOK_AGAIN: look_again, Strategy.WRIST_LOOK: wrist_look, Strategy.CHECK_PLACE: check_place,
+    Strategy.YAW_WINDOW: yaw_window, Strategy.OTHER_ARM: other_arm, Strategy.REGRASP_DEEPER: regrasp_deeper,
+    Strategy.OTHER_SPOT: other_spot, Strategy.CLEAR_SPOT: clear_spot, Strategy.CLEAR_WAY: clear_way,
+}
+
+
+def run_for(plan: Plan, f: Failure, x: Facts, ctx: Ctx, count):
+    """The recovery callable for a plan (None: the supervisor action alone); `count(kind)` counts a bridge error."""
+    fn = TABLE.get(plan.strategy)
+    if fn is None or x.family is Family.OTHER:
+        return None
     s = plan.strategy
-    if x.family is Family.OTHER:
-        return None
-    table = {
-        Strategy.LOOK_AGAIN: lambda: look_again(ctx, f, x),
-        Strategy.WRIST_LOOK: lambda: wrist_look(ctx, f, x),
-        Strategy.CHECK_PLACE: lambda: check_place(ctx, f, x, mem),
-        Strategy.YAW_WINDOW: lambda: yaw_window(ctx, f, x, mem),
-        Strategy.OTHER_ARM: lambda: other_arm(ctx, f, x),
-        Strategy.REGRASP_DEEPER: lambda: regrasp_deeper(ctx, f, x, mem),
-        Strategy.OTHER_SPOT: lambda: other_spot(ctx, f, x),
-        Strategy.CLEAR_SPOT: lambda: clear_spot(ctx, f, x, mem),
-        Strategy.CLEAR_WAY: lambda: clear_way(ctx, f, x),
-    }
-    fn = table.get(s)
-    if fn is None:
-        return None
 
     def run(sup, ex):
         out = {"strategy": s.value}
         try:
-            out.update(fn() or {})
-        except Exception as e:  # noqa: BLE001 - a failed recovery is a plain retry
-            out["error"] = repr(e)[:300]
+            out.update(fn(ctx, f, x))
+        except AskError as e:
+            count(e.kind)
+            out = {"strategy": s.value, "error": e.kind, "text": str(e)[:ERROR_TEXT_MAX]}
         return out
     return run

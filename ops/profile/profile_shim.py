@@ -54,8 +54,8 @@ def prepare(d: Path) -> None:
                 a = np.asarray(Image.open(d / "frames" / f"{i:04d}_{cam}.jpg").convert("RGB").resize((w, h)), np.uint8)
                 f.write(np.ascontiguousarray(a).tobytes())
     (d / "frames.json").write_text(json.dumps({"n": n, "h": h, "w": w, "cams": list(CAMS)}))
-    ans = {"description": DESCRIPTION, "pose": {"kind": "pose", "position": [0.4, 0.1, 0.2], "yaw": 1.0},
-           "items": {"kind": "items", "items": [ITEM], "target": None}, "points": cloud().tolist()}
+    ans = {"description": DESCRIPTION, "pose": {"position": [0.4, 0.1, 0.2], "yaw": 1.0},
+           "items": {"items": [ITEM], "target": None}, "points": cloud().tolist()}
     (d / "answers.json").write_text(json.dumps(ans))
     print(f"frames {n} x {len(CAMS)} at {w}x{h}; points {len(ans['points'])}")
 
@@ -70,12 +70,9 @@ class Replay:
         op = req.get("op")
         if op == "describe":
             return {"kind": "description", **json.loads(json.dumps(DESCRIPTION))}
-        if op == "notes":
-            want = set(req.get("events") or ())
-            ev = self.events[int(req.get("since", 0)):self.upto]
-            return {"kind": "notes", "notes": [{"event": str(e.get("event", "")),
-                                                "fields": {k: v for k, v in e.items() if k != "event"}}
-                                               for e in ev if not want or e.get("event") in want]}
+        if op == "last_attempt":
+            st = type("Notes", (), {"events": self.events[:self.upto]})()
+            return self.bridge.last_attempt(None, st, req)
         if op == "arm_pose":
             return {"kind": "pose", "position": [0.4, 0.1, 0.2], "yaw": 1.0}
         if op == "points":
@@ -127,6 +124,7 @@ def run(d: Path, rs_pkg: Path, py_pkg: Path, out: Path, checker_only: bool, hook
     jane_lib = load_module("jane_lib", rs_pkg / "library" / "jane_lib.abi3.so")
     sys.path.insert(0, str(py_pkg / "library"))
     from jl_generic.library import Generic
+    from jl_tasks import modules
 
     bridge = load_module("jl_bridge", py_pkg / "library" / "bridge.py")
 
@@ -156,7 +154,7 @@ def run(d: Path, rs_pkg: Path, py_pkg: Path, out: Path, checker_only: bool, hook
             if build == "rs":
                 lib = jane_lib.make_generic(sup, rep, str(rs_pkg / "models"))
             else:
-                lib = Generic(sup, rep.call, py_pkg / "models")
+                lib = Generic(sup, rep.call, py_pkg / "models", modules(), device="cpu")
             for c in s["calls"]:
                 if hooks is not None and c["hook"] not in hooks:
                     continue

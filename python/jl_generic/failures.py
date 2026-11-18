@@ -60,8 +60,12 @@ class Failure:
     instant: bool = False    # the attempt ended before any motion
 
     def key(self) -> str:
-        """The class key ladders and memory are indexed by."""
+        """The class key of the reflex id (stage/cause)."""
         return f"{self.stage.value}/{self.cause.value}"
+
+    def class_key(self) -> tuple:
+        """The class the memory is indexed by: stage, cause and, for an occupied place, what took it."""
+        return (self.stage, self.cause, self.occupancy)
 
 
 _HEADS = (  # (head, cause): the motion's label follows the head, up to ':' or ')'

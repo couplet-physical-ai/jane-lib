@@ -6,7 +6,7 @@
 //! - [`geometry`]: plane and sphere fits, the sphere search, the free-spot search, item-list helpers;
 //! - [`library`]: the five hooks ([`library::Generic`]);
 //! - [`tasks`]: what a task module may declare;
-//! - [`checker`]: the hand checker (candle), the hand model of [`library::Generic`].
+//! - [`checker`]: the hand checker, the hand model of [`library::Generic`].
 //!
 //! [`make_generic`] is the entry point the Python shim calls. The design is `docs/design-generic.md`; the faithful port of
 //! the round-1 library lives in `jl-r1`.
@@ -36,25 +36,21 @@ pub fn task_of(cfg: &serde_json::Map<String, serde_json::Value>) -> Option<&str>
 }
 
 impl HandModel for checker::HandChecker {
-    fn raw(&mut self, frame: &jl_core::Frame<'_>) -> Result<f64, String> {
-        self.p_hand(frame).map(jl_core::Prob::get).map_err(|e| e.to_string())
+    fn p_hand(&mut self, frame: &jl_core::Frame<'_>) -> Result<jl_core::Prob, checker::CheckerError> {
+        Self::p_hand(self, frame)
     }
 
-    fn band(&self) -> (f64, f64) {
-        let b = Self::band(self);
-        (b.lo().get(), b.hi().get())
+    fn band(&self) -> jl_core::Band {
+        Self::band(self)
     }
 }
 
-/// The hand model of a package's `models/` directory (`resnet18.safetensors` and `hand.json`).
+/// The hand checker of a package's `models/` directory (`resnet18.safetensors` and `hand.json`).
 ///
 /// # Errors
 /// [`LibraryError`] when the files are missing or malformed.
-pub fn hand_model(models: &Path) -> Result<Box<dyn HandModel>, LibraryError> {
-    match checker::HandChecker::load(models) {
-        Ok(c) => Ok(Box::new(c)),
-        Err(e) => Err(e.into()),
-    }
+pub fn hand_model(models: &Path) -> Result<checker::HandChecker, LibraryError> {
+    checker::HandChecker::load(models).map_err(LibraryError::from)
 }
 
 /// The generic library for one procedure run, with the task modules a build links (the one whose task id is the
@@ -67,8 +63,8 @@ pub fn make_generic_with<R: Routine + 'static>(
     models: &Path,
     modules: Vec<Arc<dyn TaskModule>>,
 ) -> Result<Box<dyn Library<R> + Send>, LibraryError> {
-    let task = task_of(cfg).and_then(|t| modules.into_iter().find(|m| m.task() == t));
-    Ok(Box::new(Generic::new(task, Some(hand_model(models)?))))
+    let task = task_of(cfg).and_then(|t| modules.into_iter().find(|m| m.task().as_str() == t));
+    Ok(Box::new(Generic::new(task, hand_model(models)?)))
 }
 
 /// The generic library for one procedure run, with no task module.
