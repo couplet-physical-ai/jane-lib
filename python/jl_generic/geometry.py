@@ -61,7 +61,8 @@ def _plane_from(a, b, c):
 
 
 def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
-    """A near-horizontal support plane: RANSAC on three-point hypotheses, then least squares on the inliers."""
+    """A near-horizontal support plane: RANSAC on three-point hypotheses, then least squares (height on x, y) on the
+    inliers."""
     P = np.asarray(pts, float).reshape(-1, 3)
     n_pts = len(P)
     if n_pts < 30:
@@ -80,12 +81,13 @@ def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
     if best is None:
         return None
     inl = P[np.abs(P @ best[0] + best[1]) < PLANE_TOL]
-    c = inl.mean(axis=0)
-    _, _, vt = np.linalg.svd(inl - c, full_matrices=False)
-    n = vt[2]
-    if n[2] < 0:
-        n = -n
-    return Plane((float(n[0]), float(n[1]), float(n[2])), -float(n @ c), len(inl))
+    A = np.hstack([inl[:, :2], np.ones((len(inl), 1))])
+    try:
+        a, b, c = np.linalg.solve(A.T @ A, A.T @ inl[:, 2])
+    except np.linalg.LinAlgError:
+        return None
+    s = math.sqrt(a * a + b * b + 1.0)
+    return Plane((-a / s, -b / s, 1.0 / s), -c / s, len(inl))
 
 
 def fit_sphere(pts: np.ndarray, rmin: float, rmax: float) -> Sphere | None:
@@ -96,7 +98,10 @@ def fit_sphere(pts: np.ndarray, rmin: float, rmax: float) -> Sphere | None:
         return None
     A = np.hstack([2 * P, np.ones((len(P), 1))])
     b = (P ** 2).sum(axis=1)
-    sol, *_ = np.linalg.lstsq(A, b, rcond=None)
+    try:
+        sol = np.linalg.solve(A.T @ A, A.T @ b)
+    except np.linalg.LinAlgError:
+        return None
     c = sol[:3]
     r2 = float(sol[3] + c @ c)
     r = math.sqrt(r2) if r2 > 0 else 0.5 * (rmin + rmax)
@@ -105,7 +110,10 @@ def fit_sphere(pts: np.ndarray, rmin: float, rmax: float) -> Sphere | None:
         d = np.linalg.norm(v, axis=1)
         d = np.where(d < 1e-9, 1e-9, d)
         J = np.hstack([-v / d[:, None], -np.ones((len(P), 1))])
-        step, *_ = np.linalg.lstsq(J, -(d - r), rcond=None)
+        try:
+            step = np.linalg.solve(J.T @ J, -(J.T @ (d - r)))
+        except np.linalg.LinAlgError:
+            return None
         c = c + step[:3]
         r = r + float(step[3])
         if not (math.isfinite(r) and rmin * 0.5 < r < rmax * 2):
@@ -211,7 +219,7 @@ def free_spots(pts: np.ndarray, plane: Plane | None, center_xy, half_xy, footpri
     out: list[tuple[float, float]] = []
     for _, x, y in cand:
         if all(math.hypot(x - a, y - b) >= footprint for a, b in out):
-            out.append((round(x, 4), round(y, 4)))
+            out.append((round(x * 1e4) / 1e4, round(y * 1e4) / 1e4))
         if len(out) >= n:
             break
     return out

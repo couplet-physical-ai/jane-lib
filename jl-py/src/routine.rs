@@ -606,7 +606,13 @@ impl Routine for PyRoutine {
             };
             b.bind(py).call_method1("handle", (sup, wire))?.extract::<String>()
         })?;
-        serde_json::from_str(&reply).map_err(|e| RoutineError(format!("bridge reply: {e}")))
+        let value: serde_json::Value =
+            serde_json::from_str(&reply).map_err(|e| RoutineError(format!("bridge reply: {e}")))?;
+        if value.get("kind").and_then(serde_json::Value::as_str) == Some("error") {
+            let why = value.get("reason").and_then(serde_json::Value::as_str).unwrap_or("the routine raised");
+            return Err(RoutineError(why.to_owned()));
+        }
+        serde_json::from_value(value).map_err(|e| RoutineError(format!("bridge reply: {e}")))
     }
 
     fn install_filters(&mut self, filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {

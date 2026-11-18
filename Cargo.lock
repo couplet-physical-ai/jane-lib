@@ -54,6 +54,7 @@ name = "jl-skills"
 version = "0.1.0"
 dependencies = [
  "jl-core",
+ "serde",
  "serde_json",
 ]
 
