@@ -5,6 +5,7 @@
 
 use jl_core::Frame;
 use num_traits::ToPrimitive;
+use rayon::prelude::*;
 
 /// Fractional bits of the fixed-point coefficients (32 - 8 - 2).
 const PRECISION_BITS: u32 = 22;
@@ -12,7 +13,7 @@ const ONE: f64 = 4_194_304.0; // 1 << 22
 const HALF: i32 = 1 << (PRECISION_BITS - 1);
 
 /// An RGB image, row-major, 3 bytes per pixel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Rgb {
     /// Columns.
     pub width: usize,
@@ -36,12 +37,6 @@ impl Rgb {
             height: f.height(),
             data,
         }
-    }
-
-    fn row(&self, y: usize) -> &[u8] {
-        let stride = self.width.saturating_mul(3);
-        let start = y.saturating_mul(stride);
-        self.data.get(start..start.saturating_add(stride)).unwrap_or(&[])
     }
 }
 
@@ -117,11 +112,10 @@ fn clip8(v: i32) -> u8 {
     }
 }
 
-/// One fixed-point tap sum over RGB triples (`px` and `k` aligned).
-fn taps(px: &[u8], k: &[i32]) -> [u8; 3] {
+/// One fixed-point tap sum over pixels `ch` bytes apart (the first 3 bytes of each), `k` aligned with the pixels.
+fn taps(px: &[u8], ch: usize, k: &[i32]) -> [u8; 3] {
     let mut s = [HALF; 3];
-    let (triples, _) = px.as_chunks::<3>();
-    for (p, &w) in triples.iter().zip(k) {
+    for (p, &w) in px.chunks_exact(ch).zip(k) {
         for (acc, &c) in s.iter_mut().zip(p) {
             // cannot overflow: the weights sum to ~2^22 and every sample is <= 255 (< 2^30 in total)
             *acc = acc.wrapping_add(i32::from(c).wrapping_mul(w));
@@ -134,62 +128,126 @@ fn taps(px: &[u8], k: &[i32]) -> [u8; 3] {
 /// gap). `None` for an empty input or output.
 #[must_use]
 pub fn resize(img: &Rgb, out_w: usize, out_h: usize) -> Option<Rgb> {
-    if img.width == 0 || img.height == 0 || out_w == 0 || out_h == 0 {
+    resize_pixels(&img.data, img.width, img.height, 3, out_w, out_h)
+}
+
+/// A frame's RGB resized to `out_w x out_h` (as [`resize`]; alpha dropped, the frame read in place).
+#[must_use]
+pub fn resize_frame(f: &Frame<'_>, out_w: usize, out_h: usize) -> Option<Rgb> {
+    resize_pixels(f.pixels(), f.width(), f.height(), f.channels().count(), out_w, out_h)
+}
+
+/// The horizontal pass over rows `first..last` (rows run in parallel).
+fn horizontal(px: &[u8], width: usize, ch: usize, rows: std::ops::Range<usize>, c: &Coeffs) -> Option<Vec<u8>> {
+    let out_w = c.bounds.len();
+    let stride = width.checked_mul(ch)?;
+    let n_rows = rows.len();
+    let mut data = vec![0_u8; n_rows.checked_mul(out_w)?.checked_mul(3)?];
+    let src = px.get(rows.start.checked_mul(stride)?..rows.end.checked_mul(stride)?)?;
+    let ok = data
+        .par_chunks_mut(out_w.checked_mul(3)?.max(1))
+        .zip(src.par_chunks(stride.max(1)))
+        .all(|(out, row)| {
+            out.as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(&c.bounds)
+                .enumerate()
+                .all(|(xx, (o, &(xmin, n)))| {
+                    let (Some(lo), Some(hi)) = (
+                        xmin.checked_mul(ch),
+                        xmin.checked_add(n).and_then(|e| e.checked_mul(ch)),
+                    ) else {
+                        return false;
+                    };
+                    match (row.get(lo..hi), xx.checked_mul(c.ksize).and_then(|k0| c.k.get(k0..))) {
+                        (Some(p), Some(k)) => {
+                            o.copy_from_slice(&taps(p, ch, k));
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+        });
+    ok.then_some(data)
+}
+
+/// The vertical pass: each output row accumulates its input rows (whole rows at a time; rows run in parallel).
+fn vertical(src: &[u8], width: usize, c: &Coeffs) -> Option<Vec<u8>> {
+    let out_h = c.bounds.len();
+    let stride = width.checked_mul(3)?;
+    let mut data = vec![0_u8; out_h.checked_mul(stride)?];
+    let ok = data.par_chunks_mut(stride.max(1)).enumerate().all(|(yy, out)| {
+        let Some(&(ymin, n)) = c.bounds.get(yy) else {
+            return false;
+        };
+        let Some(k) = yy.checked_mul(c.ksize).and_then(|k0| c.k.get(k0..)) else {
+            return false;
+        };
+        let mut acc = vec![HALF; stride];
+        for (j, &w) in k.iter().enumerate().take(n) {
+            let Some(row) = ymin
+                .checked_add(j)
+                .and_then(|y| y.checked_mul(stride))
+                .and_then(|o| src.get(o..o.checked_add(stride)?))
+            else {
+                return false;
+            };
+            for (a, &p) in acc.iter_mut().zip(row) {
+                // cannot overflow: see `taps`
+                *a = a.wrapping_add(i32::from(p).wrapping_mul(w));
+            }
+        }
+        for (o, a) in out.iter_mut().zip(acc) {
+            *o = clip8(a);
+        }
+        true
+    });
+    ok.then_some(data)
+}
+
+fn resize_pixels(px: &[u8], width: usize, height: usize, ch: usize, out_w: usize, out_h: usize) -> Option<Rgb> {
+    if width == 0 || height == 0 || out_w == 0 || out_h == 0 || ch < 3 {
         return None;
     }
-    if img.width == out_w && img.height == out_h {
-        return Some(img.clone());
+    let rgb_rows = |rows: std::ops::Range<usize>| -> Option<Vec<u8>> {
+        let stride = width.checked_mul(ch)?;
+        let src = px.get(rows.start.checked_mul(stride)?..rows.end.checked_mul(stride)?)?;
+        Some(src.chunks_exact(ch).flat_map(|p| p.iter().take(3).copied()).collect())
+    };
+    if width == out_w && height == out_h {
+        return Some(Rgb {
+            width,
+            height,
+            data: rgb_rows(0..height)?,
+        });
     }
-    let need_h = out_w != img.width;
-    let need_v = out_h != img.height;
-    let ch = precompute(img.width, out_w)?;
-    let mut cv = precompute(img.height, out_h)?;
+    let need_h = out_w != width;
+    let need_v = out_h != height;
+    let ch_coeffs = precompute(width, out_w)?;
+    let mut cv = precompute(height, out_h)?;
     let first = cv.bounds.first()?.0;
     let last = cv.bounds.last().map(|&(a, n)| a.saturating_add(n))?;
-    let horizontal;
-    let src: &Rgb = if need_h {
+    let (src, src_w) = if need_h {
         for b in &mut cv.bounds {
             b.0 = b.0.checked_sub(first)?;
         }
-        let rows = last.checked_sub(first)?;
-        let mut data = Vec::with_capacity(rows.checked_mul(out_w)?.checked_mul(3)?);
-        for y in first..last {
-            let row = img.row(y);
-            for (xx, &(xmin, n)) in ch.bounds.iter().enumerate() {
-                let px = row.get(xmin.checked_mul(3)?..xmin.checked_add(n)?.checked_mul(3)?)?;
-                let k = ch.k.get(xx.checked_mul(ch.ksize)?..)?;
-                data.extend(taps(px, k));
-            }
-        }
-        horizontal = Rgb {
-            width: out_w,
-            height: rows,
-            data,
-        };
-        &horizontal
+        (horizontal(px, width, ch, first..last, &ch_coeffs)?, out_w)
     } else {
-        img
+        (rgb_rows(0..height)?, width)
     };
     if !need_v {
-        return Some(src.clone());
-    }
-    let mut data = Vec::with_capacity(out_h.checked_mul(src.width)?.checked_mul(3)?);
-    let mut col = Vec::new();
-    for (yy, &(ymin, n)) in cv.bounds.iter().enumerate() {
-        let k = cv.k.get(yy.checked_mul(cv.ksize)?..)?;
-        for xx in 0..src.width {
-            col.clear();
-            for y in ymin..ymin.checked_add(n)? {
-                let o = xx.checked_mul(3)?;
-                col.extend_from_slice(src.row(y).get(o..o.checked_add(3)?)?);
-            }
-            data.extend(taps(&col, k));
-        }
+        let h = src.len().checked_div(src_w.checked_mul(3)?)?;
+        return Some(Rgb {
+            width: src_w,
+            height: h,
+            data: src,
+        });
     }
     Some(Rgb {
-        width: src.width,
+        width: src_w,
         height: out_h,
-        data,
+        data: vertical(&src, src_w, &cv)?,
     })
 }
 

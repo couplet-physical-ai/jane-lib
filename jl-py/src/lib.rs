@@ -95,7 +95,10 @@ impl PyLibrary {
             sensors: conv::sensors(sensors),
             stage: conv::stage(stage),
         };
-        let ans = self.lock()?.monitor(&obs).map_err(|e| lib_err(&e))?;
+        // the checker runs without the interpreter lock (monitor and hold never call back into Python)
+        let ans = py
+            .detach(|| self.lock().map(|mut lib| lib.monitor(&obs)))?
+            .map_err(|e| lib_err(&e))?;
         ans.map(|a| conv::monitor_dict(py, &a)).transpose()
     }
 
@@ -113,7 +116,9 @@ impl PyLibrary {
             sensors: conv::sensors(sensors),
             stage: conv::stage(stage),
         };
-        let ans = self.lock()?.hold(&obs).map_err(|e| lib_err(&e))?;
+        let ans = py
+            .detach(|| self.lock().map(|mut lib| lib.hold(&obs)))?
+            .map_err(|e| lib_err(&e))?;
         ans.map(|a| conv::hold_dict(py, &a)).transpose()
     }
 
@@ -195,7 +200,10 @@ impl PyLibrary {
             |_| GiveUpDecision::new(ReflexId::new("default:give_up")).into(),
             |mut lib| lib.default_decide(&point, &mut routine),
         );
-        conv::decision_dict(py, d, self.bridge.as_ref())
+        let dict = conv::decision_dict(py, d, self.bridge.as_ref())?;
+        // the supervisor reads only the action and the reflex here; the dict has no confidence, like the base hook's
+        dict.del_item("confident")?;
+        Ok(dict)
     }
 
     fn __repr__(&self) -> String {
@@ -361,29 +369,56 @@ fn one_frame<'a>(arr: &'a numpy::PyReadonlyArray3<'_, u8>) -> PyResult<jl_core::
 
 #[pymethods]
 impl PyHandChecker {
+    /// `reuse`: `"exact"` (the default: reuse the last answer for an identical frame or resized image), `"off"`, or
+    /// `"delta:<mean abs diff>"`.
     #[new]
+    #[pyo3(signature = (models_dir, reuse = "exact"))]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
-    fn py_new(models_dir: PathBuf) -> PyResult<Self> {
+    fn py_new(models_dir: PathBuf, reuse: &str) -> PyResult<Self> {
+        use jl_skills::checker::Reuse;
+        let reuse = match reuse {
+            "off" => Reuse::Off,
+            "exact" => Reuse::Exact,
+            d => Reuse::Delta(
+                d.strip_prefix("delta:")
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| PyValueError::new_err(format!("reuse {d:?}: off, exact or delta:<x>")))?,
+            ),
+        };
         jl_skills::checker::HandChecker::load(&models_dir)
-            .map(Self)
+            .map(|c| Self(c.with_reuse(reuse)))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// The 512 backbone features, always computed (no reuse).
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
+    fn features_uncached(&self, py: Python<'_>, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<Vec<f32>> {
+        let f = one_frame(&frame)?;
+        py.detach(|| self.0.features_uncached(&f))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// How the checker answered so far: `(calls, frame_hits, input_hits, delta_hits, forwards)`.
+    fn stats(&self) -> (u64, u64, u64, u64, u64) {
+        let s = self.0.stats();
+        (s.calls, s.frame_hits, s.input_hits, s.delta_hits, s.forwards)
     }
 
     /// P(hand) of a contiguous HxWx3/4 uint8 frame.
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
-    fn p_hand(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<f64> {
+    fn p_hand(&self, py: Python<'_>, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<f64> {
         let f = one_frame(&frame)?;
-        self.0
-            .p_hand(&f)
+        py.detach(|| self.0.p_hand(&f))
             .map(jl_core::Prob::get)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// The 512 backbone features.
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
-    fn features(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<Vec<f32>> {
+    fn features(&self, py: Python<'_>, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<Vec<f32>> {
         let f = one_frame(&frame)?;
-        self.0.features(&f).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        py.detach(|| self.0.features(&f))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// The resized frame (height, width, RGB bytes).

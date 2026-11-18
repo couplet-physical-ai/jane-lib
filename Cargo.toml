@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
+faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 candle-core = { version = "0.11", default-features = false }
 candle-nn = { version = "0.11", default-features = false }

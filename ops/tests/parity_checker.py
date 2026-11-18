@@ -39,7 +39,7 @@ def main() -> int:
     if a.device == "cpu":
         ref.dev = "cpu"
         ref.net = ref.net.to("cpu")
-    rs = jane_lib.HandChecker(a.models)
+    rs = jane_lib.HandChecker(a.models, reuse="off")
     rows = []
     for p in a.frames:
         im0 = np.asarray(Image.open(p).convert("RGB"))
@@ -55,7 +55,7 @@ def main() -> int:
             with torch.no_grad():
                 f_py = ref.net(J.r18_prep(im, ref.side).to(ref.dev))[0].float().cpu().numpy()
             t0 = time.perf_counter()
-            f_rs = np.asarray(rs.features(im), np.float32)
+            f_rs = np.asarray(rs.features_uncached(im), np.float32)
             ms = 1e3 * (time.perf_counter() - t0)
             p_py = ref.p_hand(im)
             p_rs = rs.p_hand(im)

@@ -2,7 +2,7 @@
 //!
 //! A frozen 18-layer `ImageNet` backbone (`resnet18.safetensors`) and a logistic head fit on the robot's own logged
 //! frames (`hand_r1.json`: `coef` (512), `intercept`, `band` = the escalation band, `side` = the short side the frame
-//! is resized to). Pure Rust inference (candle, CPU). Training stays where it was (the head and any backbone fine-tune
+//! is resized to). Pure Rust inference on the CPU (Winograd and im2col convolutions over faer matrix products). Training stays where it was (the head and any backbone fine-tune
 //! are fit offline and exported as safetensors / JSON).
 //!
 //! Preprocessing is the one the head was fit with: RGB, bilinear resize to short side `side` (bit-exact with the
@@ -12,11 +12,11 @@ pub mod resample;
 mod resnet;
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use jl_core::{Band, Frame, Prob};
 
-pub use resnet::ResNet18;
+pub use resnet::{ResNet18, Shape, Workspace};
 
 /// The backbone weights file in a models directory.
 pub const BACKBONE_FILE: &str = "resnet18.safetensors";
@@ -103,6 +103,7 @@ fn f64_to_f32(x: f64) -> f32 {
     num_traits::ToPrimitive::to_f32(&x).unwrap_or(f32::NAN)
 }
 
+/// Threads for one forward pass: `JL_CHECKER_THREADS` (default 2).
 fn threads() -> usize {
     std::env::var("JL_CHECKER_THREADS")
         .ok()
@@ -117,11 +118,80 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
         .as_ref()
 }
 
+/// When the checker reuses its last answer instead of running the backbone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reuse {
+    /// Never (every call runs the backbone).
+    Off,
+    /// When the frame, or the resized image the backbone would see, is identical to the last one: the answer is the
+    /// one the backbone would give (bit for bit).
+    Exact,
+    /// Also when the resized image differs from the one the cached answer was computed on by at most this mean
+    /// absolute difference (0-255 units). Changes answers slightly; measured, never the default.
+    Delta(f32),
+}
+
+impl Reuse {
+    /// From `JL_CHECKER_REUSE`: `off`, `exact` (the default) or `delta:<mean abs diff>`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var("JL_CHECKER_REUSE").ok().as_deref() {
+            Some("off") => Self::Off,
+            Some(v) if v.starts_with("delta:") => {
+                v.trim_start_matches("delta:").parse().map_or(Self::Exact, Self::Delta)
+            }
+            Some(_) | None => Self::Exact,
+        }
+    }
+}
+
+/// How the checker answered so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckerStats {
+    /// Calls.
+    pub calls: u64,
+    /// Answered from the last frame (identical bytes).
+    pub frame_hits: u64,
+    /// Answered from the last resized image (identical bytes).
+    pub input_hits: u64,
+    /// Answered from a resized image within the reuse delta.
+    pub delta_hits: u64,
+    /// Backbone runs.
+    pub forwards: u64,
+}
+
+/// The last answer and what it was computed on.
+#[derive(Debug, Default)]
+struct Last {
+    shape: (usize, usize, usize),
+    frame: Vec<u8>,
+    resized: resample::Rgb,
+    feat: Vec<f32>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    ws: Workspace,
+    last: Option<Last>,
+    stats: CheckerStats,
+}
+
 /// The hand checker.
 #[derive(Debug)]
 pub struct HandChecker {
     net: ResNet18,
     head: Head,
+    reuse: Reuse,
+    state: Mutex<State>,
+}
+
+/// Mean absolute difference of two equal-size images (0-255 units).
+fn mean_abs_diff(a: &[u8], b: &[u8]) -> f32 {
+    let sum: u64 = a.iter().zip(b).map(|(x, y)| u64::from(x.abs_diff(*y))).sum();
+    let n = u64::try_from(a.len().max(1)).unwrap_or(u64::MAX);
+    let mean =
+        num_traits::ToPrimitive::to_f64(&sum).unwrap_or(f64::MAX) / num_traits::ToPrimitive::to_f64(&n).unwrap_or(1.0);
+    f64_to_f32(mean)
 }
 
 impl HandChecker {
@@ -152,7 +222,32 @@ impl HandChecker {
         Ok(Self {
             net: ResNet18::load(backbone)?,
             head: head(head_path)?,
+            reuse: Reuse::from_env(),
+            state: Mutex::new(State::default()),
         })
+    }
+
+    /// The same checker with another reuse policy.
+    #[must_use]
+    pub const fn with_reuse(mut self, reuse: Reuse) -> Self {
+        self.reuse = reuse;
+        self
+    }
+
+    /// The reuse policy.
+    #[must_use]
+    pub const fn reuse(&self) -> Reuse {
+        self.reuse
+    }
+
+    /// How the checker answered so far.
+    #[must_use]
+    pub fn stats(&self) -> CheckerStats {
+        self.lock().stats
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The escalation band: confident when `p < lo` or `p >= hi`.
@@ -166,40 +261,92 @@ impl HandChecker {
     /// # Errors
     /// The frame is empty.
     pub fn resized(&self, frame: &Frame<'_>) -> Result<resample::Rgb, CheckerError> {
-        let rgb = resample::Rgb::from_frame(frame);
-        let (w, h) = resample::short_side_size(rgb.width, rgb.height, self.head.side)
+        let (w, h) = resample::short_side_size(frame.width(), frame.height(), self.head.side)
             .ok_or_else(|| CheckerError::Frame("size".to_owned()))?;
-        resample::resize(&rgb, w, h).ok_or_else(|| CheckerError::Frame("resize".to_owned()))
+        let run = || resample::resize_frame(frame, w, h);
+        pool()
+            .map_or_else(run, |p| p.install(run))
+            .ok_or_else(|| CheckerError::Frame("resize".to_owned()))
     }
 
-    /// The preprocessed input of a frame: `[3, H, W]` channel-first values, `H`, `W`.
-    ///
-    /// # Errors
-    /// The frame is empty.
-    pub fn input(&self, frame: &Frame<'_>) -> Result<(Vec<f32>, usize, usize), CheckerError> {
-        let im = self.resized(frame)?;
-        let (w, h) = (im.width, im.height);
-        let plane = w.saturating_mul(h);
-        let mut chw = vec![0.0_f32; plane.saturating_mul(3)];
-        let (pixels, _) = im.data.as_chunks::<3>();
-        for (i, px) in pixels.iter().enumerate() {
-            for (c, (&v, (m, s))) in px.iter().zip(MEAN.iter().zip(STD.iter())).enumerate() {
-                if let Some(slot) = chw.get_mut(c.saturating_mul(plane).saturating_add(i)) {
-                    *slot = (f32::from(v) / 255.0 - m) / s;
-                }
+    /// The backbone on a resized image (normalised in place into the workspace).
+    fn forward(&self, ws: &mut Workspace, im: &resample::Rgb) -> Result<Vec<f32>, CheckerError> {
+        let x = ResNet18::input_buffer(ws, im.height, im.width);
+        for (px, rgb) in x.as_chunks_mut::<3>().0.iter_mut().zip(im.data.as_chunks::<3>().0) {
+            for ((slot, &v), (m, s)) in px.iter_mut().zip(rgb).zip(MEAN.iter().zip(STD.iter())) {
+                *slot = (f32::from(v) / 255.0 - m) / s;
             }
         }
-        Ok((chw, h, w))
+        let n = pool().map_or(1, rayon::ThreadPool::current_num_threads);
+        match pool() {
+            Some(p) => p.install(|| self.net.forward(ws, im.height, im.width, n)),
+            None => self.net.forward(ws, im.height, im.width, n),
+        }
     }
 
-    /// The 512 backbone features of a frame.
+    /// The 512 backbone features of a frame (the last answer when the reuse policy allows it).
     ///
     /// # Errors
     /// The frame is empty or inference failed.
     pub fn features(&self, frame: &Frame<'_>) -> Result<Vec<f32>, CheckerError> {
-        let (chw, h, w) = self.input(frame)?;
-        let run = || self.net.forward(&chw, h, w);
-        pool().map_or_else(run, |p| p.install(run))
+        let shape = (frame.height(), frame.width(), frame.channels().count());
+        let mut guard = self.lock();
+        let st = &mut *guard;
+        st.stats.calls = st.stats.calls.saturating_add(1);
+        if self.reuse != Reuse::Off
+            && let Some(last) = &st.last
+            && last.shape == shape
+            && last.frame == frame.pixels()
+        {
+            st.stats.frame_hits = st.stats.frame_hits.saturating_add(1);
+            return Ok(last.feat.clone());
+        }
+        let im = self.resized(frame)?;
+        if let Some(last) = &mut st.last
+            && last.resized.width == im.width
+            && last.resized.height == im.height
+        {
+            let hit = match self.reuse {
+                Reuse::Off => None,
+                Reuse::Exact => (last.resized.data == im.data).then_some(&mut st.stats.input_hits),
+                Reuse::Delta(d) => {
+                    if last.resized.data == im.data {
+                        Some(&mut st.stats.input_hits)
+                    } else {
+                        (mean_abs_diff(&last.resized.data, &im.data) <= d).then_some(&mut st.stats.delta_hits)
+                    }
+                }
+            };
+            if let Some(counter) = hit {
+                *counter = counter.saturating_add(1);
+                if self.reuse == Reuse::Exact {
+                    last.shape = shape;
+                    last.frame.clear();
+                    last.frame.extend_from_slice(frame.pixels());
+                }
+                return Ok(last.feat.clone());
+            }
+        }
+        let feat = self.forward(&mut st.ws, &im)?;
+        st.stats.forwards = st.stats.forwards.saturating_add(1);
+        let last = st.last.get_or_insert_with(Last::default);
+        last.shape = shape;
+        last.frame.clear();
+        last.frame.extend_from_slice(frame.pixels());
+        last.resized = im;
+        last.feat.clone_from(&feat);
+        drop(guard);
+        Ok(feat)
+    }
+
+    /// The backbone's features of a frame, always computed (timings, parity checks).
+    ///
+    /// # Errors
+    /// The frame is empty or inference failed.
+    pub fn features_uncached(&self, frame: &Frame<'_>) -> Result<Vec<f32>, CheckerError> {
+        let im = self.resized(frame)?;
+        let mut st = self.lock();
+        self.forward(&mut st.ws, &im)
     }
 
     /// P(hand in the work area) of a frame.
