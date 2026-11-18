@@ -364,14 +364,19 @@ impl PyHandChecker {
     #[new]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
     fn py_new(models_dir: PathBuf) -> PyResult<Self> {
-        jl_skills::checker::HandChecker::load(&models_dir).map(Self).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        jl_skills::checker::HandChecker::load(&models_dir)
+            .map(Self)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// P(hand) of a contiguous HxWx3/4 uint8 frame.
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
     fn p_hand(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<f64> {
         let f = one_frame(&frame)?;
-        self.0.p_hand(&f).map(jl_core::Prob::get).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        self.0
+            .p_hand(&f)
+            .map(jl_core::Prob::get)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// The 512 backbone features.

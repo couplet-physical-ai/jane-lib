@@ -31,7 +31,11 @@ impl Rgb {
         for px in f.pixels().chunks_exact(ch) {
             data.extend(px.iter().take(3));
         }
-        Self { width: f.width(), height: f.height(), data }
+        Self {
+            width: f.width(),
+            height: f.height(),
+            data,
+        }
     }
 
     fn row(&self, y: usize) -> &[u8] {
@@ -67,7 +71,10 @@ fn precompute(in_size: usize, out_size: usize) -> Option<Coeffs> {
     let scale = to_f64(in_size) / to_f64(out_size);
     let filterscale = scale.max(1.0);
     let support = filterscale; // the bilinear filter's support is 1
-    let ksize = usize::try_from(support.ceil().to_u64()?).ok()?.checked_mul(2)?.checked_add(1)?;
+    let ksize = usize::try_from(support.ceil().to_u64()?)
+        .ok()?
+        .checked_mul(2)?
+        .checked_add(1)?;
     let mut bounds = Vec::with_capacity(out_size);
     let mut k = Vec::with_capacity(out_size.checked_mul(ksize)?);
     let in_max = i64::try_from(in_size).ok()?;
@@ -154,7 +161,11 @@ pub fn resize(img: &Rgb, out_w: usize, out_h: usize) -> Option<Rgb> {
                 data.extend(taps(px, k));
             }
         }
-        horizontal = Rgb { width: out_w, height: rows, data };
+        horizontal = Rgb {
+            width: out_w,
+            height: rows,
+            data,
+        };
         &horizontal
     } else {
         img
@@ -175,7 +186,11 @@ pub fn resize(img: &Rgb, out_w: usize, out_h: usize) -> Option<Rgb> {
             data.extend(taps(&col, k));
         }
     }
-    Some(Rgb { width: src.width, height: out_h, data })
+    Some(Rgb {
+        width: src.width,
+        height: out_h,
+        data,
+    })
 }
 
 /// The output size for "short side = `side`" (aspect kept, each side rounded half to even, at least 1).

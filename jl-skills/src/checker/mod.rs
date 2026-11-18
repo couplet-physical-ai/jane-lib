@@ -14,7 +14,6 @@ mod resnet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use candle_core::{Device, Tensor};
 use jl_core::{Band, Frame, Prob};
 
 pub use resnet::ResNet18;
@@ -71,14 +70,32 @@ fn head(path: &Path) -> Result<Head, CheckerError> {
         .map(|c| c.as_f64().map(f64_to_f32))
         .collect::<Option<Vec<f32>>>()
         .ok_or_else(|| malformed("coef values"))?;
-    let intercept = v.get("intercept").and_then(serde_json::Value::as_f64).ok_or_else(|| malformed("intercept"))?;
-    let band = v.get("band").and_then(serde_json::Value::as_array).ok_or_else(|| malformed("band"))?;
-    let edge = |i: usize| band.get(i).and_then(serde_json::Value::as_f64).and_then(|x| Prob::new(x).ok());
-    let band = Band::new(edge(0).ok_or_else(|| malformed("band lo"))?, edge(1).ok_or_else(|| malformed("band hi"))?)
-        .map_err(|e| malformed(&e.to_string()))?;
+    let intercept = v
+        .get("intercept")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| malformed("intercept"))?;
+    let band = v
+        .get("band")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| malformed("band"))?;
+    let edge = |i: usize| {
+        band.get(i)
+            .and_then(serde_json::Value::as_f64)
+            .and_then(|x| Prob::new(x).ok())
+    };
+    let band = Band::new(
+        edge(0).ok_or_else(|| malformed("band lo"))?,
+        edge(1).ok_or_else(|| malformed("band hi"))?,
+    )
+    .map_err(|e| malformed(&e.to_string()))?;
     let side = v.get("side").and_then(serde_json::Value::as_u64).unwrap_or(224);
     let side = usize::try_from(side).map_err(|e| malformed(&e.to_string()))?;
-    Ok(Head { coef, intercept, band, side })
+    Ok(Head {
+        coef,
+        intercept,
+        band,
+        side,
+    })
 }
 
 /// The nearest `f32` (the head's coefficients are stored as decimal text of `f32` values).
@@ -87,12 +104,17 @@ fn f64_to_f32(x: f64) -> f32 {
 }
 
 fn threads() -> usize {
-    std::env::var("JL_CHECKER_THREADS").ok().and_then(|v| v.parse().ok()).filter(|&n: &usize| n > 0).unwrap_or(2)
+    std::env::var("JL_CHECKER_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n: &usize| n > 0)
+        .unwrap_or(2)
 }
 
 fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(threads()).build().ok()).as_ref()
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(threads()).build().ok())
+        .as_ref()
 }
 
 /// The hand checker.
@@ -108,8 +130,11 @@ impl HandChecker {
     /// # Errors
     /// A file is missing or malformed.
     pub fn load(dir: &Path) -> Result<Self, CheckerError> {
-        let head_path =
-            HEAD_FILES.iter().map(|f| dir.join(f)).find(|p| p.is_file()).ok_or_else(|| CheckerError::NoHead(dir.to_owned()))?;
+        let head_path = HEAD_FILES
+            .iter()
+            .map(|f| dir.join(f))
+            .find(|p| p.is_file())
+            .ok_or_else(|| CheckerError::NoHead(dir.to_owned()))?;
         Self::load_files(&dir.join(BACKBONE_FILE), &head_path)
     }
 
@@ -119,9 +144,15 @@ impl HandChecker {
     /// A file is missing or malformed.
     pub fn load_files(backbone: &Path, head_path: &Path) -> Result<Self, CheckerError> {
         if !backbone.is_file() {
-            return Err(CheckerError::Io(backbone.to_owned(), std::io::Error::from(std::io::ErrorKind::NotFound)));
+            return Err(CheckerError::Io(
+                backbone.to_owned(),
+                std::io::Error::from(std::io::ErrorKind::NotFound),
+            ));
         }
-        Ok(Self { net: ResNet18::load(backbone)?, head: head(head_path)? })
+        Ok(Self {
+            net: ResNet18::load(backbone)?,
+            head: head(head_path)?,
+        })
     }
 
     /// The escalation band: confident when `p < lo` or `p >= hi`.
@@ -141,11 +172,11 @@ impl HandChecker {
         resample::resize(&rgb, w, h).ok_or_else(|| CheckerError::Frame("resize".to_owned()))
     }
 
-    /// The preprocessed input tensor `[1, 3, H, W]` of a frame.
+    /// The preprocessed input of a frame: `[3, H, W]` channel-first values, `H`, `W`.
     ///
     /// # Errors
     /// The frame is empty.
-    pub fn input(&self, frame: &Frame<'_>) -> Result<Tensor, CheckerError> {
+    pub fn input(&self, frame: &Frame<'_>) -> Result<(Vec<f32>, usize, usize), CheckerError> {
         let im = self.resized(frame)?;
         let (w, h) = (im.width, im.height);
         let plane = w.saturating_mul(h);
@@ -158,7 +189,7 @@ impl HandChecker {
                 }
             }
         }
-        Ok(Tensor::from_vec(chw, (1, 3, h, w), &Device::Cpu)?)
+        Ok((chw, h, w))
     }
 
     /// The 512 backbone features of a frame.
@@ -166,12 +197,9 @@ impl HandChecker {
     /// # Errors
     /// The frame is empty or inference failed.
     pub fn features(&self, frame: &Frame<'_>) -> Result<Vec<f32>, CheckerError> {
-        let x = self.input(frame)?;
-        let run = || self.net.forward(&x).and_then(|f| f.flatten_all()).and_then(|f| f.to_vec1::<f32>());
-        Ok(match pool() {
-            Some(p) => p.install(run)?,
-            None => run()?,
-        })
+        let (chw, h, w) = self.input(frame)?;
+        let run = || self.net.forward(&chw, h, w);
+        pool().map_or_else(run, |p| p.install(run))
     }
 
     /// P(hand in the work area) of a frame.
