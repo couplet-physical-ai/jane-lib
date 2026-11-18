@@ -246,7 +246,7 @@ impl<R: TransferRoutine + 'static> R1<R> {
 }
 
 fn hand_answer(c: &HandChecker, obs: &Observation<'_>) -> HookResult<(Prob, bool)> {
-    let Some(top) = obs.frames.get("top") else {
+    let Some(top) = obs.frames.get(jl_core::CameraId::TOP) else {
         return Ok(None);
     };
     let p = c.p_hand(top)?;
@@ -261,11 +261,7 @@ impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {
         let c = checker(&self.models)?;
         Ok(hand_answer(&c, obs)?.map(|(p, confident)| MonitorAnswer {
-            probs: MonitorProbs {
-                continue_: p.complement(),
-                pause: p,
-                abort_stage: Prob::ZERO,
-            },
+            probs: MonitorProbs::from_pause(p),
             hand: Some(p),
             confident,
         }))
@@ -296,13 +292,7 @@ impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
         let ans = |go_on: bool, p: f64, confident: bool, rule: String| {
             Prob::new(p)
                 .map_err(|e| LibraryError::new(ErrorKind::NonFinite, e.to_string()))
-                .map(|p| AcceptAnswer {
-                    go_on,
-                    p: Some(p),
-                    confidence: Confidence::from_flag(confident),
-                    rule: RuleId::new(rule),
-                    run: None,
-                })
+                .map(|p| AcceptAnswer::new(go_on, Some(p), Confidence::from_flag(confident), RuleId::new(rule)))
         };
         let a = if mm <= ACCEPT_GO_MM {
             ans(true, 0.85, true, format!("recentre<= {ACCEPT_GO_MM:.1}mm"))?

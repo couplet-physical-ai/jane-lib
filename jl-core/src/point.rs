@@ -159,8 +159,8 @@ pub struct Verdict {
 /// The attempt that just failed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
-    /// Attempt number (1-based).
-    pub n: u32,
+    /// Attempt number (1-based), when the supervisor gave one.
+    pub n: Option<std::num::NonZeroU32>,
     /// The routine's own failure text.
     pub reason: String,
     /// The routine's challenge branches that were skipped during the attempt and would have run (their ids).

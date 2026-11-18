@@ -87,7 +87,7 @@ pub struct Detection {
     /// World centre.
     pub center: [f64; 3],
     /// The station the routine attributed it to.
-    pub station: Option<String>,
+    pub station: Option<StationId>,
 }
 
 /// Parameters of a known-radius sphere search in the routine's perception.
@@ -335,7 +335,7 @@ pub trait TransferRoutine: Routine {
 }
 
 fn detached<T>() -> RoutineResult<T> {
-    Err(RoutineError("no routine attached".to_owned()))
+    Err(RoutineError::Unsupported("no routine attached".to_owned()))
 }
 
 impl TransferRoutine for Detached {

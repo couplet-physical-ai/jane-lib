@@ -23,7 +23,7 @@ const SEARCH_EXTRA: f64 = 0.13;
 const LOW_PRE: f64 = 0.035;
 const PICK: &str = "pick";
 const PLACE: &str = "place";
-const TOP: &str = "top";
+const TOP: &str = jl_core::CameraId::TOP;
 
 fn pick() -> StationId {
     StationId::new(PICK)
@@ -343,7 +343,7 @@ impl<R: TransferRoutine> CandidateFilters<R> for Filters {
             .iter()
             .enumerate()
             .filter(|(_, b)| {
-                if b.station.as_deref() != Some(PICK) {
+                if b.station.as_ref().map(StationId::as_str) != Some(PICK) {
                     return true;
                 }
                 let [cx, cy, _] = b.center;
@@ -393,7 +393,7 @@ pub(crate) fn run_approach<R: TransferRoutine + 'static>(
             let ok = match ok {
                 Ok(v) => Some(v),
                 Err(e) => {
-                    out.insert("precheck_error".to_owned(), json!(e.0));
+                    out.insert("precheck_error".to_owned(), json!(e.text()));
                     None
                 }
             };
@@ -574,13 +574,13 @@ pub(crate) fn run_no_arm<R: TransferRoutine + 'static>(
                         out.insert("reach".to_owned(), d);
                     }
                     Err(e) => {
-                        out.insert("reach_error".to_owned(), json!(e.0));
+                        out.insert("reach_error".to_owned(), json!(e.text()));
                     }
                 }
             }
         }
         Err(e) => {
-            out.insert("search_error".to_owned(), json!(e.0));
+            out.insert("search_error".to_owned(), json!(e.text()));
         }
     }
     Value::Object(out)
@@ -653,7 +653,7 @@ pub(crate) fn run_search<R: TransferRoutine + 'static>(
         Ok(s) => out.extend(s),
         Err(e) => {
             routine.warn(&format!("r1 search failed: {e}"));
-            out.insert("error".to_owned(), json!(e.0));
+            out.insert("error".to_owned(), json!(e.text()));
         }
     }
     Value::Object(out)
@@ -721,7 +721,7 @@ fn search<R: TransferRoutine>(
             Some(w) => w,
             None => routine
                 .station(&pick())?
-                .ok_or_else(|| jl_core::RoutineError("KeyError('pick')".to_owned()))?,
+                .ok_or_else(|| jl_core::RoutineError::Raised("KeyError('pick')".to_owned()))?,
         };
         lock(state).stn0 = Some(s);
         s
@@ -794,7 +794,7 @@ fn search<R: TransferRoutine>(
     lock(state).target = Some(b.center);
     let cur = routine
         .station(&pick())?
-        .ok_or_else(|| jl_core::RoutineError("KeyError('pick')".to_owned()))?;
+        .ok_or_else(|| jl_core::RoutineError::Raised("KeyError('pick')".to_owned()))?;
     if need > cur.half_size {
         routine.set_station_half(&pick(), need)?;
         out.insert("widen_m".to_owned(), json!(rnd(need, 3)));

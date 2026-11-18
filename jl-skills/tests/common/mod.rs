@@ -11,7 +11,7 @@ use jl_skills::library::HandModel;
 pub(crate) type Handler = Box<dyn FnMut(&RoutineRequest) -> RoutineResult<RoutineReply> + Send>;
 
 fn no<T>() -> RoutineResult<T> {
-    Err(RoutineError("not available here".to_owned()))
+    Err(RoutineError::Unsupported("not available here".to_owned()))
 }
 
 /// A routine that answers through a handler (the request protocol is all a routine is to the generic library). Records the requests' op names, and

@@ -101,7 +101,7 @@ fn wrap_grasp_candidates<'py>(
                     let item = item?;
                     cands.push(GraspCandidate {
                         pose: PyObj(item.get_item(0)?.unbind()),
-                        yaw: Yaw(item.get_item(1)?.extract()?),
+                        yaw: Yaw::from_rad(item.get_item(1)?.extract()?),
                     });
                     items.push(item);
                 }

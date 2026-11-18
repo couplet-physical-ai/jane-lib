@@ -45,8 +45,8 @@ pub mod routine;
 pub mod units;
 
 pub use answer::{
-    AcceptAnswer, Confidence, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, MonitorProbs, Recovery, ReflexId,
-    Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
+    AcceptAnswer, AcceptVerdict, Confidence, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, MonitorProbs,
+    Recovery, ReflexId, Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
 };
 pub use bridge::{
     ArmPose, AskError, AskLook, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint,
@@ -81,6 +81,9 @@ pub enum ValueError {
     /// A frame whose buffer does not hold height x width x channels bytes.
     #[error("frame shape {0}")]
     FrameShape(String),
+    /// Probabilities over all choices that do not sum to 1 (their sum).
+    #[error("not a distribution: sums to {0}")]
+    Distribution(String),
     /// An action, choice or arm name that is not one of the known ones.
     #[error("unknown name: {0}")]
     Name(String),

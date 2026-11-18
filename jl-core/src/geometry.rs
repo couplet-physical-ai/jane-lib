@@ -63,9 +63,15 @@ impl Transform {
 
 /// A yaw angle about world z (rad).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct Yaw(pub f64);
+pub struct Yaw(f64);
 
 impl Yaw {
+    /// From radians (any value: the routine's own yaws are not wrapped).
+    #[must_use]
+    pub const fn from_rad(rad: f64) -> Self {
+        Self(rad)
+    }
+
     /// From degrees.
     #[must_use]
     pub const fn from_degrees(deg: f64) -> Self {

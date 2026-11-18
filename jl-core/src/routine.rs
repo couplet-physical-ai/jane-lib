@@ -10,10 +10,38 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::{AskError, Request, RoutineReply, RoutineRequest};
 
-/// A failed routine call (the routine's own error text).
+/// A failed routine call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct RoutineError(pub String);
+pub enum RoutineError {
+    /// The routine raised (its own text, as the routine's language prints the error).
+    #[error("{0}")]
+    Raised(String),
+    /// The routine cannot serve the call (no robot behind it, no such capability, no adapter).
+    #[error("not available: {0}")]
+    Unsupported(String),
+    /// A request or a reply could not be encoded or decoded.
+    #[error("unreadable: {0}")]
+    Wire(String),
+}
+
+impl RoutineError {
+    /// The detail: for [`Self::Raised`] the routine's own text, unchanged (reports quote it).
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Raised(t) | Self::Unsupported(t) | Self::Wire(t) => t,
+        }
+    }
+
+    /// The counted kind ([`crate::ErrorKind`]): [`Self::Wire`] is `wire`, the rest `bridge`.
+    #[must_use]
+    pub const fn kind(&self) -> crate::ErrorKind {
+        match self {
+            Self::Raised(_) | Self::Unsupported(_) => crate::ErrorKind::Bridge,
+            Self::Wire(_) => crate::ErrorKind::Wire,
+        }
+    }
+}
 
 /// Result of a routine call.
 pub type RoutineResult<T> = Result<T, RoutineError>;
@@ -68,6 +96,6 @@ pub struct Detached;
 
 impl Routine for Detached {
     fn bridge(&mut self, _req: &RoutineRequest) -> RoutineResult<RoutineReply> {
-        Err(RoutineError("no routine attached".to_owned()))
+        Err(RoutineError::Unsupported("no routine attached".to_owned()))
     }
 }

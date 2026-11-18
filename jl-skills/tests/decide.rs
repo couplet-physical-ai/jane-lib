@@ -96,7 +96,7 @@ impl Script {
     fn answer(&self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
         let op = req.op();
         if self.fail.iter().any(|f| f == op) {
-            return Err(RoutineError("scripted failure".to_owned()));
+            return Err(RoutineError::Raised("scripted failure".to_owned()));
         }
         if self.wrong.iter().any(|f| f == op) {
             return Ok(RoutineReply::Done);
@@ -195,7 +195,7 @@ fn p95(mut v: Vec<f64>) -> f64 {
 fn point(n: u32, reason: &str) -> DecisionPoint<'static> {
     DecisionPoint {
         attempt: Attempt {
-            n,
+            n: std::num::NonZeroU32::new(n),
             reason: reason.to_owned(),
             ..Attempt::default()
         },
@@ -619,7 +619,7 @@ fn decisions_and_recovery_reports_match_the_python_build() -> Result<(), String>
         // the Python build counts in one place what the shim and the library count between them on the robot
         let shim = BridgeOnly {
             failed,
-            ..BridgeOnly::new(Box::new(|_| Err(RoutineError(String::new()))))
+            ..BridgeOnly::new(Box::new(|_| Err(RoutineError::Raised(String::new()))))
         };
         let errors = counted(&mut lib, &shim, &returned);
         if errors != case.errors {

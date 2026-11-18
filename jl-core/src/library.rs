@@ -40,7 +40,7 @@ impl From<crate::bridge::AskError> for LibraryError {
 
 impl From<crate::routine::RoutineError> for LibraryError {
     fn from(e: crate::routine::RoutineError) -> Self {
-        Self::new(ErrorKind::Bridge, e.to_string())
+        Self::new(e.kind(), e.to_string())
     }
 }
 

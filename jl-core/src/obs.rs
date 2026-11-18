@@ -12,6 +12,9 @@ use crate::ValueError;
 pub struct CameraId(String);
 
 impl CameraId {
+    /// The overhead camera's name (the hand checker reads it).
+    pub const TOP: &'static str = "top";
+
     /// A camera id.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
@@ -188,8 +191,8 @@ impl<'a> Frames<'a> {
 /// One arm's gripper and motion sensors (`None` = not reported).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArmSensors {
-    /// Gripper opening, mm.
-    pub gripper_opening_mm: Option<f64>,
+    /// Gripper opening (the sensor reports millimetres; converted on the way in).
+    pub gripper_opening: Option<crate::Metres>,
     /// Gripper effort (the robot's own units).
     pub gripper_effort: Option<f64>,
     /// The gripper reports it closed on an object.

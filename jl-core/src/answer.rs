@@ -96,18 +96,58 @@ impl RuleId {
     }
 }
 
-/// The monitor's probabilities over its three choices.
+/// The monitor's probabilities over its three choices: a distribution (they sum to 1), checked on construction.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawMonitorProbs")]
 pub struct MonitorProbs {
-    /// Keep going.
-    pub continue_: Prob,
-    /// Pause.
-    pub pause: Prob,
-    /// Abort the stage.
-    pub abort_stage: Prob,
+    continue_: Prob,
+    pause: Prob,
+    abort_stage: Prob,
+}
+
+#[derive(Deserialize)]
+struct RawMonitorProbs {
+    continue_: Prob,
+    pause: Prob,
+    abort_stage: Prob,
+}
+
+impl TryFrom<RawMonitorProbs> for MonitorProbs {
+    type Error = crate::ValueError;
+
+    fn try_from(r: RawMonitorProbs) -> Result<Self, Self::Error> {
+        Self::new(r.continue_, r.pause, r.abort_stage)
+    }
 }
 
 impl MonitorProbs {
+    /// Probabilities that sum to 1 (within 1e-9).
+    ///
+    /// # Errors
+    /// [`crate::ValueError::Distribution`] when they do not.
+    pub fn new(continue_: Prob, pause: Prob, abort_stage: Prob) -> Result<Self, crate::ValueError> {
+        let sum = continue_.get() + pause.get() + abort_stage.get();
+        if (sum - 1.0).abs() <= 1e-9 {
+            Ok(Self {
+                continue_,
+                pause,
+                abort_stage,
+            })
+        } else {
+            Err(crate::ValueError::Distribution(format!("{sum}")))
+        }
+    }
+
+    /// Pause with `p`, keep going otherwise, never abort (a hand check's answer).
+    #[must_use]
+    pub fn from_pause(p: Prob) -> Self {
+        Self {
+            continue_: p.complement(),
+            pause: p,
+            abort_stage: Prob::ZERO,
+        }
+    }
+
     /// The probability of one choice.
     #[must_use]
     pub const fn of(&self, c: MonitorChoice) -> Prob {
@@ -139,19 +179,64 @@ pub struct HoldAnswer {
     pub confident: bool,
 }
 
+/// Go on or stop; only going on may carry a corrective motion.
+#[derive(Debug)]
+pub enum AcceptVerdict<R> {
+    /// Go on, after `run` when there is one (its result also gates going on).
+    GoOn {
+        /// A corrective motion to run before going on.
+        run: Option<Recovery<R>>,
+    },
+    /// Stop.
+    Stop,
+}
+
 /// An inline check's answer.
 #[derive(Debug)]
 pub struct AcceptAnswer<R> {
-    /// Go on (true) or stop (false).
-    pub go_on: bool,
+    /// Go on (with an optional corrective motion) or stop.
+    pub verdict: AcceptVerdict<R>,
     /// P(going on is right), when the rule states one.
     pub p: Option<Prob>,
     /// Usable without the slower layer.
     pub confidence: Confidence,
     /// The rule that answered.
     pub rule: RuleId,
-    /// A corrective motion to run before going on (its result also gates going on).
-    pub run: Option<Recovery<R>>,
+}
+
+impl<R> AcceptAnswer<R> {
+    /// Go on (`true`, no corrective motion) or stop (`false`).
+    #[must_use]
+    pub const fn new(go_on: bool, p: Option<Prob>, confidence: Confidence, rule: RuleId) -> Self {
+        let verdict = if go_on {
+            AcceptVerdict::GoOn { run: None }
+        } else {
+            AcceptVerdict::Stop
+        };
+        Self {
+            verdict,
+            p,
+            confidence,
+            rule,
+        }
+    }
+
+    /// Go on after a corrective motion.
+    #[must_use]
+    pub const fn go_on_after(run: Recovery<R>, p: Option<Prob>, confidence: Confidence, rule: RuleId) -> Self {
+        Self {
+            verdict: AcceptVerdict::GoOn { run: Some(run) },
+            p,
+            confidence,
+            rule,
+        }
+    }
+
+    /// Whether the answer is to go on.
+    #[must_use]
+    pub const fn go_on(&self) -> bool {
+        matches!(self.verdict, AcceptVerdict::GoOn { .. })
+    }
 }
 
 /// The three kinds of retry.

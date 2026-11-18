@@ -96,7 +96,7 @@ pub struct PyArmChoice {
 }
 
 fn err(e: &PyErr) -> RoutineError {
-    Python::attach(|py| RoutineError(e.value(py).repr().map_or_else(|_| e.to_string(), |r| r.to_string())))
+    Python::attach(|py| RoutineError::Raised(e.value(py).repr().map_or_else(|_| e.to_string(), |r| r.to_string())))
 }
 
 fn helpers(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
@@ -176,10 +176,8 @@ fn station_of(obj: &Bound<'_, PyAny>) -> PyResult<Station> {
             "station centre has fewer than 2 values",
         ));
     };
-    let surface_z = match obj.getattr("surface_z") {
-        Ok(z) => z.extract::<f64>()?,
-        Err(_) => f64::NAN,
-    };
+    // the original reads `float(station.surface_z)`: a station without one is an error, never a NaN
+    let surface_z = obj.getattr("surface_z")?.extract::<f64>()?;
     Ok(Station {
         center_xy: [x, y],
         half_size: obj.getattr("half_size")?.extract()?,
@@ -446,7 +444,7 @@ impl TransferRoutine for PyRoutine {
                 let c = c?;
                 out.push(GraspCandidate {
                     pose: PyObj(c.get_item(0)?.unbind()),
-                    yaw: Yaw(c.get_item(1)?.extract()?),
+                    yaw: Yaw::from_rad(c.get_item(1)?.extract()?),
                 });
             }
             Ok(out)
@@ -654,7 +652,7 @@ impl Routine for PyRoutine {
     fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
         let wire = serde_json::to_string(req).map_err(|e| {
             self.link.count(ErrorKind::Wire);
-            RoutineError(e.to_string())
+            RoutineError::Wire(e.to_string())
         })?;
         let reply = self.with(|py, sup| {
             let Some(b) = self.link.bridge.as_ref() else {
@@ -666,7 +664,7 @@ impl Routine for PyRoutine {
         })?;
         let wire_err = |e: serde_json::Error| {
             self.link.count(ErrorKind::Wire);
-            RoutineError(format!("bridge reply: {e}"))
+            RoutineError::Wire(format!("bridge reply: {e}"))
         };
         let value: serde_json::Value = serde_json::from_str(&reply).map_err(wire_err)?;
         if value.get("kind").and_then(serde_json::Value::as_str) == Some("error") {
@@ -675,7 +673,7 @@ impl Routine for PyRoutine {
                 .get("reason")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("the routine raised");
-            return Err(RoutineError(why.to_owned()));
+            return Err(RoutineError::Raised(why.to_owned()));
         }
         serde_json::from_value(value).map_err(wire_err)
     }
@@ -722,14 +720,16 @@ pub(crate) fn detections(balls: &Bound<'_, PyAny>) -> PyResult<Vec<Detection>> {
         let station = if station.is_none() {
             None
         } else {
-            Some(station.str()?.to_string())
+            Some(StationId::new(station.str()?.to_string()))
+        };
+        let &[cx, cy, cz] = c.as_slice() else {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "a detection centre of {} values, not 3",
+                c.len()
+            )));
         };
         out.push(Detection {
-            center: [
-                c.first().copied().unwrap_or(f64::NAN),
-                c.get(1).copied().unwrap_or(f64::NAN),
-                c.get(2).copied().unwrap_or(f64::NAN),
-            ],
+            center: [cx, cy, cz],
             station,
         });
     }

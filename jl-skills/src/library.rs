@@ -289,11 +289,7 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
             Some(HandReading::Unsure(_)) | None => return Ok(None),
         };
         Ok(Some(MonitorAnswer {
-            probs: MonitorProbs {
-                continue_: h.complement(),
-                pause: h,
-                abort_stage: Prob::ZERO,
-            },
+            probs: MonitorProbs::from_pause(h),
             hand: Some(h),
             confident: true,
         }))
@@ -319,13 +315,12 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
         let Some(rule) = self.task.as_ref().and_then(|t| t.accept(&query.check, &query.reason)) else {
             return Ok(None);
         };
-        Ok(Some(AcceptAnswer {
-            go_on: rule.go_on,
-            p: Some(rule.p),
-            confidence: rule.confidence,
-            rule: rule.rule,
-            run: None,
-        }))
+        Ok(Some(AcceptAnswer::new(
+            rule.go_on,
+            Some(rule.p),
+            rule.confidence,
+            rule.rule,
+        )))
     }
 
     fn decide(&mut self, point: &DecisionPoint<'_>, routine: &mut R) -> HookResult<Decision<R>> {

@@ -98,9 +98,10 @@ fn read(p: &Path) -> Result<String, String> {
 
 fn sensors(m: &BTreeMap<String, serde_json::Value>) -> Sensors {
     let arm = |side: &str| ArmSensors {
-        gripper_opening_mm: m
+        gripper_opening: m
             .get(&format!("{side}_gripper_opening_mm"))
-            .and_then(serde_json::Value::as_f64),
+            .and_then(serde_json::Value::as_f64)
+            .map(jl_core::Metres::from_mm),
         gripper_effort: m
             .get(&format!("{side}_gripper_effort"))
             .and_then(serde_json::Value::as_f64),
@@ -283,7 +284,7 @@ fn profile_recorded_calls() -> Result<(), String> {
                     let point = DecisionPoint {
                         task: Some(TaskId::new("P4a")),
                         attempt: Attempt {
-                            n: c.n.max(1),
+                            n: std::num::NonZeroU32::new(c.n.max(1)),
                             reason: c.reason.clone(),
                             extra,
                             ..Attempt::default()

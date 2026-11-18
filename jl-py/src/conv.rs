@@ -1,8 +1,8 @@
 //! Conversions between the supervisor's Python values and jl-core types.
 
 use jl_core::{
-    AcceptAnswer, Action, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames, HoldAnswer,
-    MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Stage, Step, Verdict,
+    AcceptAnswer, AcceptVerdict, Action, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames,
+    HoldAnswer, MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Stage, Step, Verdict,
 };
 use numpy::{PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -93,7 +93,11 @@ pub(crate) fn from_json<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, 
             } else if let Some(u) = n.as_u64() {
                 u.into_pyobject(py)?.into_any()
             } else {
-                n.as_f64().unwrap_or(f64::NAN).into_pyobject(py)?.into_any()
+                // every JSON number that is no integer is an f64 (serde_json has no other kind)
+                match n.as_f64() {
+                    Some(f) => f.into_pyobject(py)?.into_any(),
+                    None => PyString::new(py, &n.to_string()).into_any(),
+                }
             }
         }
         Value::String(s) => PyString::new(py, s).into_any(),
@@ -174,7 +178,7 @@ fn opt_bool(d: &Bound<'_, PyDict>, key: &str) -> Option<bool> {
 
 fn arm_sensors(d: &Bound<'_, PyDict>, side: &str) -> ArmSensors {
     ArmSensors {
-        gripper_opening_mm: opt_f64(d, &format!("{side}_gripper_opening_mm")),
+        gripper_opening: opt_f64(d, &format!("{side}_gripper_opening_mm")).map(jl_core::Metres::from_mm),
         gripper_effort: opt_f64(d, &format!("{side}_gripper_effort")),
         closed_on_object: opt_bool(d, &format!("{side}_gripper_closed_on_object")),
         arm_moving: opt_bool(d, &format!("{side}_arm_moving")),
@@ -254,7 +258,7 @@ pub(crate) fn attempt(obj: &Bound<'_, PyAny>) -> Attempt {
         .remove("n")
         .and_then(|v| v.as_u64())
         .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0);
+        .and_then(std::num::NonZeroU32::new);
     let reason = match m.remove("reason") {
         Some(Value::String(s)) => s,
         Some(Value::Null) | None => String::new(),
@@ -345,11 +349,11 @@ pub(crate) fn accept_dict<'py>(
     link: &Link,
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
-    d.set_item("go_on", a.go_on)?;
+    d.set_item("go_on", a.go_on())?;
     d.set_item("p", prob_or_none(py, a.p)?)?;
     d.set_item("confident", a.confidence.is_confident())?;
     d.set_item("rule", a.rule.as_str())?;
-    if let Some(run) = a.run {
+    if let AcceptVerdict::GoOn { run: Some(run) } = a.verdict {
         d.set_item(
             "run",
             Bound::new(py, PyRecovery::new(run, "accept", link.clone_ref(py)))?,
