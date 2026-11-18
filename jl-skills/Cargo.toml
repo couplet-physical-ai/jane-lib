@@ -16,10 +16,10 @@ publish.workspace = true
 jl-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[dev-dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
+candle-core = { workspace = true }
+thiserror = { workspace = true }
+rayon = { workspace = true }
+num-traits = { workspace = true }
 
 [lints]
 workspace = true

@@ -343,12 +343,60 @@ fn build_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(d)
 }
 
+/// The hand checker on its own (parity checks against the fit-time code).
+#[pyclass(frozen, name = "HandChecker", module = "jane_lib")]
+#[derive(Debug)]
+pub struct PyHandChecker(jl_skills::checker::HandChecker);
+
+fn one_frame<'a>(arr: &'a numpy::PyReadonlyArray3<'_, u8>) -> PyResult<jl_core::Frame<'a>> {
+    use numpy::PyUntypedArrayMethods;
+    let shape = arr.shape();
+    let (Some(&h), Some(&w), Some(&c)) = (shape.first(), shape.get(1), shape.get(2)) else {
+        return Err(PyValueError::new_err("frame must be HxWxC"));
+    };
+    let ch = jl_core::Channels::from_count(c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let px = arr.as_slice().map_err(|e| PyValueError::new_err(e.to_string()))?;
+    jl_core::Frame::new(h, w, ch, px).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pymethods]
+impl PyHandChecker {
+    #[new]
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
+    fn py_new(models_dir: PathBuf) -> PyResult<Self> {
+        jl_skills::checker::HandChecker::load(&models_dir).map(Self).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// P(hand) of a contiguous HxWx3/4 uint8 frame.
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
+    fn p_hand(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<f64> {
+        let f = one_frame(&frame)?;
+        self.0.p_hand(&f).map(jl_core::Prob::get).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// The 512 backbone features.
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
+    fn features(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<Vec<f32>> {
+        let f = one_frame(&frame)?;
+        self.0.features(&f).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// The resized frame (height, width, RGB bytes).
+    #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
+    fn resized(&self, frame: numpy::PyReadonlyArray3<'_, u8>) -> PyResult<(usize, usize, Vec<u8>)> {
+        let f = one_frame(&frame)?;
+        let r = self.0.resized(&f).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok((r.height, r.width, r.data))
+    }
+}
+
 /// The Python module.
 #[pymodule]
 fn jane_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyRecovery>()?;
+    m.add_class::<PyHandChecker>()?;
     m.add_function(wrap_pyfunction!(make, m)?)?;
     m.add_function(wrap_pyfunction!(make_generic, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
