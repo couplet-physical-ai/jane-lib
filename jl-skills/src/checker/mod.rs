@@ -224,6 +224,8 @@ pub struct CheckerStats {
     pub gpu_forwards: u64,
     /// GPU forwards that failed (each moved the checker to the CPU for good).
     pub gpu_failures: u64,
+    /// Device memory the GPU backbone holds now (weights + activation buffers; 0 on the CPU).
+    pub gpu_bytes: u64,
 }
 
 /// The last answer and what it was computed on.
@@ -346,7 +348,12 @@ impl HandChecker {
     /// How the checker answered so far.
     #[must_use]
     pub fn stats(&self) -> CheckerStats {
-        self.lock().stats
+        let st = self.lock();
+        let gpu_bytes = st
+            .gpu
+            .as_ref()
+            .map_or(0, |g| u64::try_from(g.device_bytes()).unwrap_or(u64::MAX));
+        CheckerStats { gpu_bytes, ..st.stats }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
