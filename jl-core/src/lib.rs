@@ -47,7 +47,7 @@ pub use bridge::{
     Square, StepInfo, YawWindow, Zone,
 };
 pub use failure::{FailureMap, FailureStage};
-pub use geometry::{Joints, Plane, Points, Transform, Yaw};
+pub use geometry::{Joints, Plane, Points, PointsWireError, Transform, Yaw};
 pub use library::{HookResult, Library, LibraryError};
 pub use obs::{ArmSensors, CameraId, Channels, Frame, Frames, Note, Observation, SensorValue, Sensors, Stage};
 pub use point::{
