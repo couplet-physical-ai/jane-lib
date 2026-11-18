@@ -45,8 +45,8 @@ pub mod routine;
 pub mod units;
 
 pub use answer::{
-    AcceptAnswer, AcceptVerdict, Confidence, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, MonitorProbs,
-    Recovery, ReflexId, Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
+    AcceptAnswer, AcceptVerdict, Confidence, Decision, GiveUpDecision, Goal, HoldAnswer, MonitorAnswer, MonitorProbs,
+    Recovery, ReflexId, Report, RetryDecision, RetryKind, RuleId, Skill, SkillDecision, Step, WaitDecision,
 };
 pub use bridge::{
     ArmPose, AskError, AskLook, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint,

@@ -380,7 +380,8 @@ pub(crate) fn accept_dict<'py>(
     Ok(d)
 }
 
-/// `{"action", "reflex", "confident"[, "p", "run", "pre", "skip_back_off"]}` (the supervisor's decision dict).
+/// `{"action", "reflex", "confident"[, "p", "run", "pre", "skip_back_off", "skill"]}` (the supervisor's decision
+/// dict). A skill step is its retry's action plus `"skill": {"name", "goal"}`.
 pub(crate) fn decision_dict<'py>(
     py: Python<'py>,
     dec: Decision<PyRoutine>,
@@ -411,6 +412,12 @@ pub(crate) fn decision_dict<'py>(
             if keep_pose {
                 d.set_item("skip_back_off", true)?;
             }
+        }
+        Step::RunSkill { skill, goal, then: _ } => {
+            let s = PyDict::new(py);
+            s.set_item("name", skill.as_str())?;
+            s.set_item("goal", goal.as_str())?;
+            d.set_item("skill", s)?;
         }
         Step::WaitClear | Step::GiveUp => {}
     }

@@ -219,6 +219,7 @@ fn decide_and_run(
     let (step, reflex, confidence, _) = d.into_parts();
     let (action, rep) = match step {
         Step::Retry { kind, run, .. } => (kind.action(), run.map(|rec| rec.run(routine))),
+        Step::RunSkill { then, .. } => (then.action(), None),
         Step::WaitClear => (Action::WaitClear, None),
         Step::GiveUp => (Action::GiveUp, None),
     };
