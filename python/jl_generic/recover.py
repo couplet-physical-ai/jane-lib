@@ -173,10 +173,8 @@ def check_place(ctx: Ctx, f: Failure, x: Facts, mem: Memory) -> dict:
         key = ctx.step().get("check_region") or "place"
         _, target = _items(ctx.ask({"op": "wrist_look", "key": key, "widen": 0.0, "near": None, "arm": None,
                                     "placed": True}))
-        if target is not None:   # the routine reports the step done on its next attempt (sent once)
-            ctx.filters["done_step"] = int(ctx.step().get("index") or 0)
-            ctx.push_filters()
-            ctx.filters["done_step"] = None
+        if target is not None:   # the routine reports the step done on its next attempt
+            ctx.ask({"op": "mark_step_done", "step": int(ctx.step().get("index") or 0)})
         return {"in_place": target is not None}
     place = ctx.region("place")
     if place is None or x.arm is None:

@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use jl_core::FailureStage as Stage;
 use jl_core::{
-    Arm, BoxItem, Description, Disc, FilterSet, ItemHint, ObjectModel, Region, Report, Routine, RoutineFamily as Family,
-    RoutineReply, RoutineRequest, Square, YawWindow, Zone,
+    Arm, AskError, BoxItem, CameraPoints, Description, Disc, FilterSet, ItemHint, Items, Look, LookBehind,
+    MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, PlaceLeftover, PlaceOccupant, PushAside, Region, Relocate,
+    Report, Request, Routine, RoutineFamily as Family, SetFilters, SetGripDepth, SetObject, SetRegionHalf, Square,
+    StepOutcome, WristLook, YawWindow, Zone,
 };
 use serde_json::{Map, Value, json};
 
@@ -74,45 +76,21 @@ pub fn lock(s: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 type Res = Result<Map<String, Value>, String>;
 
-fn ask<R: Routine>(r: &mut R, req: &RoutineRequest) -> Result<RoutineReply, String> {
-    r.bridge(req).map_err(|e| e.0)
+fn ask<R: Routine, Q: Request>(r: &mut R, q: Q) -> Result<Q::Reply, String> {
+    r.ask(q).map_err(|e: AskError| e.to_string())
 }
 
 fn push_filters<R: Routine>(r: &mut R, s: &Shared) -> Result<(), String> {
-    ask(r, &RoutineRequest::SetFilters { filters: s.filters.clone() }).map(|_| ())
+    ask(r, SetFilters { filters: s.filters.clone() })
 }
 
-fn items_of(reply: RoutineReply) -> (Vec<BoxItem>, Option<usize>) {
-    match reply {
-        RoutineReply::Items { items, target } => {
-            let t = target.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < items.len());
-            (items, t)
-        }
-        RoutineReply::Description(_)
-        | RoutineReply::Notes { .. }
-        | RoutineReply::Pose { .. }
-        | RoutineReply::Points { .. }
-        | RoutineReply::Verified { .. }
-        | RoutineReply::Leftover { .. }
-        | RoutineReply::Occupant { .. }
-        | RoutineReply::Step { .. }
-        | RoutineReply::Done => (Vec::new(), None),
-    }
+fn items_of(reply: Items) -> (Vec<BoxItem>, Option<usize>) {
+    let t = reply.target.and_then(|t| usize::try_from(t).ok()).filter(|&t| t < reply.items.len());
+    (reply.items, t)
 }
 
-fn step_of(reply: &RoutineReply) -> (bool, String) {
-    match reply {
-        RoutineReply::Step { ok, reason } => (*ok, reason.clone()),
-        RoutineReply::Description(_)
-        | RoutineReply::Notes { .. }
-        | RoutineReply::Pose { .. }
-        | RoutineReply::Points { .. }
-        | RoutineReply::Items { .. }
-        | RoutineReply::Verified { .. }
-        | RoutineReply::Leftover { .. }
-        | RoutineReply::Occupant { .. }
-        | RoutineReply::Done => (false, "unexpected reply".to_owned()),
-    }
+fn step_of(reply: StepOutcome) -> (bool, String) {
+    (reply.ok, reply.reason)
 }
 
 fn region<'a>(s: &'a Shared, key: &str) -> Option<&'a Region> {
@@ -153,7 +131,7 @@ fn set_hint(s: &mut Shared, item: Option<BoxItem>) {
 }
 
 fn points<R: Routine>(r: &mut R, key: &str, widen: f64, below: f64, above: f64, n: u32) -> Result<Vec<[f64; 3]>, String> {
-    let req = RoutineRequest::Points {
+    let req = CameraPoints {
         camera: "top".to_owned(),
         key: key.to_owned(),
         widen,
@@ -161,18 +139,7 @@ fn points<R: Routine>(r: &mut R, key: &str, widen: f64, below: f64, above: f64, 
         above,
         max_points: n,
     };
-    match ask(r, &req)? {
-        RoutineReply::Points { points } => Ok(points.0),
-        RoutineReply::Description(_)
-        | RoutineReply::Notes { .. }
-        | RoutineReply::Pose { .. }
-        | RoutineReply::Items { .. }
-        | RoutineReply::Verified { .. }
-        | RoutineReply::Leftover { .. }
-        | RoutineReply::Occupant { .. }
-        | RoutineReply::Step { .. }
-        | RoutineReply::Done => Err("unexpected reply to points".to_owned()),
-    }
+    Ok(ask(r, req)?.points.0)
 }
 
 const fn arm_str(a: Arm) -> &'static str {
@@ -191,7 +158,7 @@ fn obj(v: Value) -> Map<String, Value> {
 fn look_again<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts, task: Option<&dyn TaskModule>) -> Res {
     match x.family {
         Family::Box => {
-            let (items, target) = items_of(ask(r, &RoutineRequest::Look { key: "pick".to_owned(), widen: SEARCH_EXTRA })?);
+            let (items, target) = items_of(ask(r, Look { key: "pick".to_owned(), widen: SEARCH_EXTRA })?);
             let it = target.and_then(|t| items.get(t).copied()).or_else(|| relaxed(s, &items));
             set_hint(s, it);
             push_filters(r, s)?;
@@ -240,12 +207,12 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     if d < h0 && (best.radius - r0).abs() > ADOPT_RADIUS {
         let r_new = (best.radius * 2000.0).round_ties_even() / 2000.0;
         let m_new = m0 * (r_new / r0).powi(3);
-        ask(r, &RoutineRequest::SetObject { radius: r_new, mass: m_new })?;
+        ask(r, SetObject { radius: r_new, mass: m_new })?;
         out.insert("radius_mm".to_owned(), json!((r_new * 1e4).round_ties_even() / 10.0));
     }
     let need = d + 0.03;
     if need > h0 {
-        ask(r, &RoutineRequest::SetRegionHalf { key: "pick".to_owned(), half: [need, need] })?;
+        ask(r, SetRegionHalf { key: "pick".to_owned(), half: [need, need] })?;
         out.insert("widen_m".to_owned(), json!((need * 1e3).round_ties_even() / 1e3));
     }
     s.filters.pick_zone = Some(Zone {
@@ -254,7 +221,7 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     });
     s.filters.drop_zone = Some(Zone { squares: place.iter().map(|p| square(p, 0.02)).collect(), discs: Vec::new() });
     push_filters(r, s)?;
-    ask(r, &RoutineRequest::MarkSearchRegion)?;
+    ask(r, MarkSearchRegion)?;
     Ok(out)
 }
 
@@ -262,17 +229,17 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
     match x.family {
         Family::Box => {
             let near = s.filters.pick_item.map(|h| [h.item.center[0], h.item.center[1]]);
-            let req = RoutineRequest::WristLook {
+            let req = WristLook {
                 key: "pick".to_owned(),
                 widen: WRIST_WIDEN,
                 near,
                 arm: None,
                 placed: false,
             };
-            let (first, first_target) = items_of(ask(r, &req)?);
+            let (first, first_target) = items_of(ask(r, req)?);
             let (items, target, how) = if first_target.is_none() {
                 let (behind, behind_target) =
-                    items_of(ask(r, &RoutineRequest::LookBehind { key: "pick".to_owned(), widen: WRIST_WIDEN })?);
+                    items_of(ask(r, LookBehind { key: "pick".to_owned(), widen: WRIST_WIDEN })?);
                 (behind, behind_target, "behind")
             } else {
                 (first, first_target, "wrist")
@@ -286,14 +253,14 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             let (Some(pick), Some(arm)) = (region(s, "pick").copied(), x.arm) else {
                 return Ok(obj(json!({"skipped": "no pick station or arm"})));
             };
-            let req = RoutineRequest::WristLook {
+            let req = WristLook {
                 key: "pick".to_owned(),
                 widen: WRIST_WIDEN,
                 near: Some(pick.center),
                 arm: Some(arm),
                 placed: false,
             };
-            let (items, _) = items_of(ask(r, &req)?);
+            let (items, _) = items_of(ask(r, req)?);
             if let Some(first) = items.first() {
                 let mut zone = s.filters.pick_zone.clone().unwrap_or_else(|| Zone {
                     squares: vec![square(&pick, 0.0)],
@@ -317,13 +284,11 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
                 .and_then(|d| d.step.as_ref())
                 .and_then(|st| st.check_region.clone())
                 .unwrap_or_else(|| "place".to_owned());
-            let req = RoutineRequest::WristLook { key, widen: 0.0, near: None, arm: None, placed: true };
-            let (_, target) = items_of(ask(r, &req)?);
+            let req = WristLook { key, widen: 0.0, near: None, arm: None, placed: true };
+            let (_, target) = items_of(ask(r, req)?);
             if target.is_some() {
-                // the routine reports the step done on its next attempt (sent once)
-                s.filters.done_step = Some(step_index(s));
-                push_filters(r, s)?;
-                s.filters.done_step = None;
+                // the routine reports the step done on its next attempt
+                ask(r, MarkStepDone { step: step_index(s) })?;
             }
             Ok(obj(json!({"in_place": target.is_some()})))
         }
@@ -331,14 +296,14 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             let (Some(place), Some(arm)) = (region(s, "place").copied(), x.arm) else {
                 return Ok(obj(json!({"skipped": "no place station or arm"})));
             };
-            let req = RoutineRequest::WristLook {
+            let req = WristLook {
                 key: "place".to_owned(),
                 widen: 0.0,
                 near: Some(place.center),
                 arm: Some(arm),
                 placed: true,
             };
-            let (items, _) = items_of(ask(r, &req)?);
+            let (items, _) = items_of(ask(r, req)?);
             let h = max_half(&place);
             s.mem.place_seen = items.iter().any(|i| {
                 (i.center[0] - place.center[0]).abs().max((i.center[1] - place.center[1]).abs()) < h
@@ -374,7 +339,7 @@ fn regrasp_deeper<R: Routine>(r: &mut R, s: &mut Shared) -> Res {
     let step_depth = s.desc.as_ref().and_then(|d| d.step.as_ref()).map_or(0.03, |st| st.grip_depth);
     let d0 = *s.state.grip0.get_or_insert(step_depth);
     let depth = d0 + s.mem.grip_extra;
-    ask(r, &RoutineRequest::SetGripDepth { depth })?;
+    ask(r, SetGripDepth { depth })?;
     Ok(obj(json!({"grip_depth_m": g::round4(depth)})))
 }
 
@@ -415,42 +380,21 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
             Ok(obj(json!({"skip_positions": s.mem.skip_positions})))
         }
         Some(Occupancy::Leftover) => {
-            let item = match ask(r, &RoutineRequest::PlaceLeftover)? {
-                RoutineReply::Leftover { item } => item,
-                RoutineReply::Description(_)
-                | RoutineReply::Notes { .. }
-                | RoutineReply::Pose { .. }
-                | RoutineReply::Points { .. }
-                | RoutineReply::Items { .. }
-                | RoutineReply::Verified { .. }
-                | RoutineReply::Occupant { .. }
-                | RoutineReply::Step { .. }
-                | RoutineReply::Done => None,
-            };
+            let item = ask(r, PlaceLeftover)?.item;
             let to = s.desc.as_ref().and_then(|d| d.step.as_ref()).and_then(|st| st.clear_region.clone());
             let (Some(item), Some(key)) = (item, to) else {
                 return Ok(obj(json!({"leftover": item.is_some()})));
             };
-            let (ok, why) = step_of(&ask(r, &RoutineRequest::MoveAside { item, key })?);
+            let (ok, why) = step_of(ask(r, MoveAside { item, key })?);
             Ok(obj(json!({"leftover": true, "moved": ok, "why": why})))
         }
         Some(Occupancy::OtherPart) => {
-            let (item, step) = match ask(r, &RoutineRequest::PlaceOccupant)? {
-                RoutineReply::Occupant { item, step } => (item, step),
-                RoutineReply::Description(_)
-                | RoutineReply::Notes { .. }
-                | RoutineReply::Pose { .. }
-                | RoutineReply::Points { .. }
-                | RoutineReply::Items { .. }
-                | RoutineReply::Verified { .. }
-                | RoutineReply::Leftover { .. }
-                | RoutineReply::Step { .. }
-                | RoutineReply::Done => (None, None),
-            };
+            let occ = ask(r, PlaceOccupant)?;
+            let (item, step) = (occ.item, occ.step);
             let (Some(item), Some(step)) = (item, step) else {
                 return Ok(obj(json!({"occupant": false})));
             };
-            let (ok, why) = step_of(&ask(r, &RoutineRequest::Relocate { item, step })?);
+            let (ok, why) = step_of(ask(r, Relocate { item, step })?);
             Ok(obj(json!({"occupant": true, "to_step": step, "moved": ok, "why": why})))
         }
         Some(Occupancy::NoPosition | Occupancy::NoSpot) | None => Ok(obj(json!({"skipped": "nothing to clear"}))),
@@ -458,7 +402,7 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
 }
 
 fn clear_way<R: Routine>(r: &mut R, s: &Shared) -> Res {
-    let (items, target) = items_of(ask(r, &RoutineRequest::Look { key: "pick".to_owned(), widen: 0.0 })?);
+    let (items, target) = items_of(ask(r, Look { key: "pick".to_owned(), widen: 0.0 })?);
     let tgt = target
         .and_then(|t| items.get(t).copied())
         .or_else(|| s.filters.pick_item.map(|h| h.item))
@@ -475,11 +419,11 @@ fn clear_way<R: Routine>(r: &mut R, s: &Shared) -> Res {
     let aside = s.desc.as_ref().and_then(|d| d.step.as_ref()).and_then(|st| st.aside_region.clone());
     let mut done = Vec::new();
     for b in bl.iter().take(PUSH_MAX) {
-        let req = RoutineRequest::PushAside { item: *b, away_from_y: tgt.center[1], dist: PUSH_DIST };
-        let (pushed, push_why) = step_of(&ask(r, &req)?);
+        let req = PushAside { item: *b, away_from_y: tgt.center[1], dist: PUSH_DIST };
+        let (pushed, push_why) = step_of(ask(r, req)?);
         let (ok, why, how) = match (pushed, aside.clone()) {
             (false, Some(key)) => {
-                let (moved, move_why) = step_of(&ask(r, &RoutineRequest::MoveAside { item: *b, key })?);
+                let (moved, move_why) = step_of(ask(r, MoveAside { item: *b, key })?);
                 (moved, move_why, "move")
             }
             (true, _) | (false, None) => (pushed, push_why, "push"),

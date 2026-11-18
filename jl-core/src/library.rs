@@ -1,6 +1,9 @@
 //! The library: the five hooks the supervisor calls.
 
+use std::collections::BTreeMap;
+
 use crate::answer::{AcceptAnswer, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, ReflexId};
+use crate::errors::ErrorKind;
 use crate::obs::Observation;
 use crate::point::{AcceptQuery, DecisionPoint};
 use crate::routine::Routine;
@@ -48,6 +51,12 @@ pub trait Library<R: Routine> {
     /// # Errors
     /// The hook could not answer (treated as no answer).
     fn decide(&mut self, point: &DecisionPoint<'_>, routine: &mut R) -> HookResult<Decision<R>>;
+
+    /// The errors the library handled since the last call, counted by kind (a hook that met one still answered:
+    /// none, or a degraded decision); the counters start over. By default none.
+    fn take_errors(&mut self) -> BTreeMap<ErrorKind, u32> {
+        BTreeMap::new()
+    }
 
     /// The step when nothing answered and no slower layer is available. By default the routine's own behaviour:
     /// give up.
