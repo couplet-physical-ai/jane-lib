@@ -44,6 +44,9 @@ def main(out: str) -> None:
     pts = np.vstack([table(rng, 0.3, -0.1, 0.15, z0), cap(rng, [0.25, -0.12, z0 + 0.0095], 0.0095),
                      cap(rng, [0.35, -0.05, z0 + 0.015], 0.015), block(rng, 0.3, -0.2, 0.02, 0.02, z0 + 0.03)])
     cases.append({"kind": "spheres", "points": pts, "rmin": 0.007, "rmax": 0.017})
+    # a cloud past the plane fit's sample (the hypotheses are counted on every third point)
+    pts = np.vstack([table(rng, 0.4, 0.1, 0.1, z0, tilt=(0.01, 0.005), n=6000), cap(rng, [0.38, 0.12, z0 + 0.008], 0.008)])
+    cases.append({"kind": "spheres", "points": pts, "rmin": 0.007, "rmax": 0.017})
     pts = np.vstack([table(rng, 0.2, 0.2, 0.06, z0, n=2500), block(rng, 0.19, 0.21, 0.02, 0.015, z0 + 0.02)])
     cases.append({"kind": "spots", "points": pts, "center": [0.2, 0.2], "half": [0.06, 0.05], "footprint": 0.018,
                   "avoid": [[[0.2, 0.2], 0.01]]})

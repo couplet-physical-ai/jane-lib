@@ -78,7 +78,9 @@ def _hint(ctx: Ctx, item: dict | None) -> None:
 def _points(ctx: Ctx, key: str, widen: float, below: float, above: float, n: int) -> np.ndarray:
     r = ctx.ask({"op": "points", "camera": "top", "key": key, "widen": widen, "below": below, "above": above,
                  "max_points": n})
-    return np.asarray(r.get("points") or [], float).reshape(-1, 3)
+    if r.get("kind") != "points":
+        raise RuntimeError("unexpected reply to points")
+    return G.unpack_points(r.get("points"))
 
 
 # ------------------------------------------------------------------------------------------------ looking

@@ -1,36 +1,23 @@
 //! The decide hook end to end on a scripted routine (both families): every failure text of the fixtures gets a
 //! decision, every recovery runs through the bridge without an error, and the time per decision is measured.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use jl_core::{
-    Arm, Attempt, BoxItem, CandidateFilters, CollisionSpec, DecisionPoint, Description, GraspCandidate, Joints, Library,
-    Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest, RoutineResult, SphereHit, SphereSearch,
-    Station, StationId, Step, Transform, Verdict, Yaw,
+    Arm, Attempt, BoxItem, DecisionPoint, Description, Library, Note, Points, RoutineError, RoutineReply, RoutineRequest,
+    RoutineResult, Step, Verdict,
 };
 use jl_skills::library::Generic;
 use serde::Deserialize;
 
-fn no<T>() -> RoutineResult<T> {
-    Err(RoutineError("not scripted".to_owned()))
-}
+mod common;
 
-/// A routine whose bridge answers from a script; everything else fails.
+/// The scripted answers of a routine of a given family.
 #[derive(Debug)]
 struct Scripted {
     desc: Description,
-    ops: Vec<String>,
-}
-
-fn op_name(req: &RoutineRequest) -> String {
-    serde_json::to_value(req)
-        .ok()
-        .and_then(|v| v.get("op").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_default()
 }
 
 fn table_with_ball() -> Vec<[f64; 3]> {
@@ -91,124 +78,6 @@ impl Scripted {
     }
 }
 
-impl Routine for Scripted {
-    type Pose = ();
-    type ArmChoice = ();
-    type HeightMap = ();
-
-    fn notes(&self) -> RoutineResult<Vec<Note>> {
-        no()
-    }
-    fn note(&mut self, _event: &str, _fields: serde_json::Map<String, serde_json::Value>) -> RoutineResult<()> {
-        no()
-    }
-    fn warn(&self, _message: &str) {}
-    fn joints(&mut self, _arm: Arm) -> RoutineResult<Joints> {
-        no()
-    }
-    fn tcp_transform(&self, _arm: Arm, _q: &Joints) -> RoutineResult<Transform> {
-        no()
-    }
-    fn object_radius(&self) -> RoutineResult<f64> {
-        no()
-    }
-    fn object_mass(&self) -> RoutineResult<f64> {
-        no()
-    }
-    fn set_object(&mut self, _radius: f64, _mass: f64) -> RoutineResult<()> {
-        no()
-    }
-    fn gripper_max_opening(&self) -> RoutineResult<f64> {
-        no()
-    }
-    fn tip_clearance(&self) -> RoutineResult<f64> {
-        no()
-    }
-    fn finger_top(&self, _xy: [f64; 2], _yaw: Yaw, _opening: f64, _hm: &()) -> RoutineResult<f64> {
-        no()
-    }
-    fn station(&self, _id: &StationId) -> RoutineResult<Option<Station>> {
-        no()
-    }
-    fn set_station_half(&mut self, _id: &StationId, _half_size: f64) -> RoutineResult<()> {
-        no()
-    }
-    fn search_region(&self) -> RoutineResult<Option<Station>> {
-        no()
-    }
-    fn set_search_region(&mut self, _pick: &StationId, _place: &StationId) -> RoutineResult<()> {
-        no()
-    }
-    fn scene_height_map(&self, _id: &StationId) -> RoutineResult<Option<()>> {
-        no()
-    }
-    fn scene_floor_z(&self, _id: &StationId) -> RoutineResult<Option<f64>> {
-        no()
-    }
-    fn scene_plane(&self, _id: &StationId) -> RoutineResult<Option<Plane>> {
-        no()
-    }
-    fn grasp_candidates(&mut self, _center: [f64; 3]) -> RoutineResult<Vec<GraspCandidate<()>>> {
-        no()
-    }
-    fn translated(&self, _pose: &(), _d: [f64; 3]) -> RoutineResult<()> {
-        no()
-    }
-    fn with_pre_height(&self, _pose: &(), _height: f64) -> RoutineResult<()> {
-        no()
-    }
-    fn ik(&mut self, _arm: Arm, _pose: &(), _near: &Joints, _col: &CollisionSpec) -> RoutineResult<Option<Joints>> {
-        no()
-    }
-    fn cartesian(
-        &mut self,
-        _arm: Arm,
-        _start: &Joints,
-        _target: &(),
-        _step: f64,
-        _col: &CollisionSpec,
-    ) -> RoutineResult<Option<Vec<Joints>>> {
-        no()
-    }
-    fn clearance(&mut self, _arm: Arm, _q: &Joints, _col: &CollisionSpec) -> RoutineResult<BTreeMap<String, f64>> {
-        no()
-    }
-    fn reaches(&mut self, _arm: Arm, _pose: &(), _near: &Joints) -> RoutineResult<bool> {
-        no()
-    }
-    fn choice_target(&self, _choice: &()) -> RoutineResult<[f64; 3]> {
-        no()
-    }
-    fn place_plan_exists(&mut self, _arm: Arm, _choice: &(), _q_grasp: &Joints) -> RoutineResult<bool> {
-        no()
-    }
-    fn look(&mut self, _camera: &str) -> RoutineResult<Points> {
-        no()
-    }
-    fn fit_plane(&self, _points: &Points, _stream: u64) -> RoutineResult<Option<Plane>> {
-        no()
-    }
-    fn detect_spheres(
-        &self,
-        _points: &Points,
-        _radius: f64,
-        _support: Option<&Plane>,
-        _search: SphereSearch,
-    ) -> RoutineResult<Vec<SphereHit>> {
-        no()
-    }
-    fn sample_indices(&self, _n: usize, _k: usize, _stream: u64) -> RoutineResult<Vec<usize>> {
-        no()
-    }
-    fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
-        self.ops.push(op_name(req));
-        self.answer(req)
-    }
-    fn install_filters(&mut self, _filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {
-        no()
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct AttemptRow {
     reason: String,
@@ -249,7 +118,8 @@ fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
         for line in text.lines() {
             let order: Order = serde_json::from_str(line).map_err(|e| e.to_string())?;
             let mut lib = Generic::new(None, None);
-            let mut routine = Scripted { desc: desc.clone(), ops: Vec::new() };
+            let script = Scripted { desc: desc.clone() };
+            let mut routine = common::BridgeOnly::new(Box::new(move |req| script.answer(req)));
             for (n, a) in (1_u32..).zip(&order.attempts) {
                 if a.done {
                     continue;
@@ -260,7 +130,7 @@ fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
                     ..DecisionPoint::default()
                 };
                 let t0 = Instant::now();
-                let d = <Generic as Library<Scripted>>::decide(&mut lib, &point, &mut routine)
+                let d = <Generic as Library<common::BridgeOnly>>::decide(&mut lib, &point, &mut routine)
                     .map_err(|e| e.0)?
                     .ok_or("no decision")?;
                 t_decide.push(t0.elapsed().as_secs_f64() * 1e3);
