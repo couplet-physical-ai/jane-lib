@@ -358,6 +358,23 @@ fn ccfg(sup: &Bound<'_, PyAny>) -> serde_json::Map<String, serde_json::Value> {
     }
 }
 
+/// Says once, in the supervisor's log (`logging` channel `jane_lib`), where the hand checker runs: info on the GPU,
+/// a warning with the reason on the CPU. A checker that does not load is reported here and again at each tick.
+fn log_checker_device(py: Python<'_>, models: &std::path::Path) {
+    let (level, msg) = match jl_r1::checker_device(models) {
+        Ok(d) if d.starts_with("gpu") => ("info", format!("hand checker on {d}")),
+        Ok(d) => ("warning", format!("hand checker on {d}")),
+        Err(e) => ("warning", format!("hand checker does not load: {e}")),
+    };
+    let logged = py
+        .import("logging")
+        .and_then(|l| l.call_method1("getLogger", ("jane_lib",)))
+        .and_then(|lg| lg.call_method1(level, (msg,)));
+    if let Err(e) = logged {
+        e.print(py);
+    }
+}
+
 /// Makes a library for the supervisor `sup`: `library` = `"r1"` (the round-1 port) or `"null"` (no answers);
 /// `models` = the package's `models/` directory.
 #[pyfunction]
@@ -368,6 +385,7 @@ fn make(py: Python<'_>, sup: Py<PyAny>, library: &str, models: Option<PathBuf>) 
         "null" => Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
         "r1" => {
             let models = models.ok_or_else(|| PyValueError::new_err("the r1 library needs its models directory"))?;
+            log_checker_device(py, &models);
             Box::new(move || -> Result<BoxedLibrary, LibraryError> {
                 Ok(Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models)?))
             })
@@ -397,8 +415,17 @@ fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: P
 fn build_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("version", env!("CARGO_PKG_VERSION"))?;
-    d.set_item("git", option_env!("JL_GIT_SHA").unwrap_or("unknown"))?;
-    d.set_item("target", option_env!("JL_TARGET").unwrap_or("unknown"))?;
+    // stamped by ops/build-ext.sh; "unknown" in a plain cargo build
+    for (key, value) in [
+        ("build_id", option_env!("JL_BUILD_ID")),
+        ("git", option_env!("JL_GIT_SHA")),
+        ("target", option_env!("JL_TARGET")),
+        ("cpu", option_env!("JL_CPU")),
+        ("toolchain", option_env!("JL_TOOLCHAIN")),
+        ("lock_sha256", option_env!("JL_LOCK_SHA256")),
+    ] {
+        d.set_item(key, value.unwrap_or("unknown"))?;
+    }
     d.set_item("profile", if cfg!(debug_assertions) { "debug" } else { "release" })?;
     Ok(d)
 }
@@ -450,10 +477,24 @@ impl PyHandChecker {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// How the checker answered so far: `(calls, frame_hits, input_hits, delta_hits, forwards)`.
-    fn stats(&self) -> (u64, u64, u64, u64, u64) {
+    /// How the checker answered so far: calls, frame / input / delta reuse hits, forwards (on the GPU), GPU failures.
+    fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.0.stats();
-        (s.calls, s.frame_hits, s.input_hits, s.delta_hits, s.forwards)
+        let d = PyDict::new(py);
+        d.set_item("calls", s.calls)?;
+        d.set_item("frame_hits", s.frame_hits)?;
+        d.set_item("input_hits", s.input_hits)?;
+        d.set_item("delta_hits", s.delta_hits)?;
+        d.set_item("forwards", s.forwards)?;
+        d.set_item("gpu_forwards", s.gpu_forwards)?;
+        d.set_item("gpu_failures", s.gpu_failures)?;
+        Ok(d)
+    }
+
+    /// Where the backbone runs (and on the CPU, why not on the GPU).
+    #[getter]
+    fn device(&self) -> String {
+        self.0.device()
     }
 
     /// P(hand) of a contiguous HxWx3/4 uint8 frame.

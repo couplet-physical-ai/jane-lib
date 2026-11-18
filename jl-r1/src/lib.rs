@@ -140,6 +140,15 @@ fn checker(models: &Path) -> Result<Arc<HandChecker>, LibraryError> {
     Ok(c)
 }
 
+/// Where the hand checker of a models directory runs (loading it if needed): `gpu <name> ...` or `cpu, N threads
+/// (gpu unavailable: <why>)`, for the run's log.
+///
+/// # Errors
+/// The checker does not load.
+pub fn checker_device(models: &Path) -> Result<String, LibraryError> {
+    checker(models).map(|c| c.device())
+}
+
 /// What the decision counters allow.
 #[derive(Debug, Default)]
 struct Counts {

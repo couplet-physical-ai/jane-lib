@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 
 use jl_core::{Band, Frame, Prob};
 
-pub use resnet::{ResNet18, Shape, Workspace};
+pub use resnet::{Folded, FoldedNet, ResNet18, Shape, Workspace};
 
 /// The backbone weights file in a models directory.
 pub const BACKBONE_FILE: &str = "resnet18.safetensors";
@@ -53,9 +53,42 @@ pub enum CheckerError {
     /// A weight has the wrong shape.
     #[error("weight shape: {0}")]
     Shape(String),
+    /// `JL_CHECKER_DEVICE=gpu` and the GPU path is not available.
+    #[error("GPU required but unavailable: {0}")]
+    Gpu(String),
     /// The head gave a frame a non-finite logit (a malformed head or a non-finite feature).
     #[error("non-finite logit {0}")]
     NonFinite(f32),
+}
+
+impl From<CheckerError> for jl_core::LibraryError {
+    fn from(e: CheckerError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+/// Where the backbone runs: `JL_CHECKER_DEVICE` = `auto` (the default: the GPU when one is usable, else the CPU),
+/// `cpu`, or `gpu` (the GPU or a load error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceChoice {
+    /// The GPU when usable, else the CPU (the reason is kept, [`HandChecker::device`]).
+    Auto,
+    /// The CPU.
+    Cpu,
+    /// The GPU, or fail to load.
+    Gpu,
+}
+
+impl DeviceChoice {
+    /// From `JL_CHECKER_DEVICE`.
+    #[must_use]
+    pub fn from_env() -> Self {
+        match std::env::var("JL_CHECKER_DEVICE").ok().as_deref() {
+            Some("cpu") => Self::Cpu,
+            Some("gpu") => Self::Gpu,
+            Some(_) | None => Self::Auto,
+        }
+    }
 }
 
 /// The logistic head.
@@ -176,6 +209,10 @@ pub struct CheckerStats {
     pub delta_hits: u64,
     /// Backbone runs.
     pub forwards: u64,
+    /// Backbone runs on the GPU.
+    pub gpu_forwards: u64,
+    /// GPU forwards that failed (each moved the checker to the CPU for good).
+    pub gpu_failures: u64,
 }
 
 /// The last answer and what it was computed on.
@@ -192,6 +229,10 @@ struct State {
     ws: Workspace,
     last: Option<Last>,
     stats: CheckerStats,
+    /// The GPU backbone while it works; a failed forward drops it (the CPU takes over for good).
+    gpu: Option<jl_gpu::GpuBackbone>,
+    /// Where the backbone runs and, on the CPU, why not on the GPU.
+    device: String,
 }
 
 /// The hand checker.
@@ -231,18 +272,51 @@ impl HandChecker {
     /// # Errors
     /// A file is missing or malformed.
     pub fn load_files(backbone: &Path, head_path: &Path) -> Result<Self, CheckerError> {
+        Self::load_on(backbone, head_path, DeviceChoice::from_env())
+    }
+
+    /// Loads from explicit files onto a device.
+    ///
+    /// # Errors
+    /// A file is missing or malformed; [`CheckerError::Gpu`] for [`DeviceChoice::Gpu`] without a usable GPU.
+    pub fn load_on(backbone: &Path, head_path: &Path, choice: DeviceChoice) -> Result<Self, CheckerError> {
         if !backbone.is_file() {
             return Err(CheckerError::Io(
                 backbone.to_owned(),
                 std::io::Error::from(std::io::ErrorKind::NotFound),
             ));
         }
+        let head = head(head_path)?;
+        let (net, folded) = ResNet18::load_folded(backbone)?;
+        let cpu = || format!("cpu, {} threads", threads());
+        let (gpu, device) = match choice {
+            DeviceChoice::Cpu => (None, format!("{} (JL_CHECKER_DEVICE=cpu)", cpu())),
+            DeviceChoice::Auto | DeviceChoice::Gpu => match jl_gpu::GpuBackbone::new(&folded.spec()) {
+                Ok(g) => {
+                    let d = format!("gpu {} ({} MB of weights)", g.device(), g.device_bytes() >> 20);
+                    (Some(g), d)
+                }
+                Err(e) if choice == DeviceChoice::Gpu => return Err(CheckerError::Gpu(e.to_string())),
+                Err(e) => (None, format!("{} (gpu unavailable: {e})", cpu())),
+            },
+        };
+        drop(folded);
         Ok(Self {
-            net: ResNet18::load(backbone)?,
-            head: head(head_path)?,
+            net,
+            head,
             reuse: Reuse::from_env(),
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                gpu,
+                device,
+                ..State::default()
+            }),
         })
+    }
+
+    /// Where the backbone runs, and on the CPU why not on the GPU (for the run's log).
+    #[must_use]
+    pub fn device(&self) -> String {
+        self.lock().device.clone()
     }
 
     /// The same checker with another reuse policy.
@@ -287,14 +361,32 @@ impl HandChecker {
             .ok_or_else(|| CheckerError::Frame("resize".to_owned()))
     }
 
-    /// The backbone on a resized image (normalised in place into the workspace).
-    fn forward(&self, ws: &mut Workspace, im: &resample::Rgb) -> Result<Vec<f32>, CheckerError> {
-        let x = ResNet18::input_buffer(ws, im.height, im.width);
+    /// The backbone on a resized image (normalised in place into the workspace): on the GPU while it works, else on
+    /// the CPU. A failed GPU forward moves the checker to the CPU for good and is counted.
+    fn forward(&self, st: &mut State, im: &resample::Rgb) -> Result<Vec<f32>, CheckerError> {
+        let x = ResNet18::input_buffer(&mut st.ws, im.height, im.width);
         for (px, rgb) in x.as_chunks_mut::<3>().0.iter_mut().zip(im.data.as_chunks::<3>().0) {
             for ((slot, &v), (m, s)) in px.iter_mut().zip(rgb).zip(MEAN.iter().zip(STD.iter())) {
                 *slot = (f32::from(v) / 255.0 - m) / s;
             }
         }
+        if let Some(gpu) = &st.gpu {
+            match gpu.features(x, im.height, im.width) {
+                Ok(f) => {
+                    st.stats.gpu_forwards = st.stats.gpu_forwards.saturating_add(1);
+                    return Ok(f);
+                }
+                Err(e) => {
+                    st.stats.gpu_failures = st.stats.gpu_failures.saturating_add(1);
+                    st.device = format!("cpu, {} threads (gpu failed at run time: {e})", threads());
+                    st.gpu = None;
+                }
+            }
+        }
+        self.forward_cpu(&mut st.ws, im)
+    }
+
+    fn forward_cpu(&self, ws: &mut Workspace, im: &resample::Rgb) -> Result<Vec<f32>, CheckerError> {
         let n = pool().map_or(1, rayon::ThreadPool::current_num_threads);
         match pool() {
             Some(p) => p.install(|| self.net.forward(ws, im.height, im.width, n)),
@@ -345,7 +437,7 @@ impl HandChecker {
                 return Ok(last.feat.clone());
             }
         }
-        let feat = self.forward(&mut st.ws, &im)?;
+        let feat = self.forward(st, &im)?;
         st.stats.forwards = st.stats.forwards.saturating_add(1);
         let last = st.last.get_or_insert_with(Last::default);
         last.shape = shape;
@@ -364,7 +456,7 @@ impl HandChecker {
     pub fn features_uncached(&self, frame: &Frame<'_>) -> Result<Vec<f32>, CheckerError> {
         let im = self.resized(frame)?;
         let mut st = self.lock();
-        self.forward(&mut st.ws, &im)
+        self.forward(&mut st, &im)
     }
 
     /// P(hand in the work area) of a frame.

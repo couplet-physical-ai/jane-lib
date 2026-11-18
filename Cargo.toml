@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-py"]
-default-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-py"]
+members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-gpu", "jl-py"]
+default-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-tasks/registry", "jl-gpu", "jl-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +21,7 @@ jl-skills = { path = "jl-skills" }
 jl-r1 = { path = "jl-r1" }
 jl-task-p4a = { path = "jl-tasks/p4a" }
 jl-tasks = { path = "jl-tasks/registry" }
+jl-gpu = { path = "jl-gpu" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -28,6 +29,8 @@ regex = { version = "1", default-features = false, features = ["std", "perf"] }
 faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 safetensors = "0.8"
+# the CUDA driver API, loaded at run time (no toolkit at build or run time); `nvrtc` only for its PTX type
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12080"] }
 rayon = "1"
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }

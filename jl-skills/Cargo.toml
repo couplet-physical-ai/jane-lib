@@ -17,6 +17,7 @@ jl-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 safetensors = { workspace = true }
+jl-gpu = { workspace = true }
 thiserror = { workspace = true }
 rayon = { workspace = true }
 faer = { workspace = true }

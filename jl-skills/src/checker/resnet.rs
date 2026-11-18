@@ -88,6 +88,58 @@ enum Kernel {
     Winograd { u: Vec<f32> },
 }
 
+/// A convolution's folded weights in the packed form, for building the GPU network.
+#[derive(Debug)]
+pub struct Folded {
+    k: usize,
+    stride: usize,
+    pad: usize,
+    cin: usize,
+    cout: usize,
+    packed: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl Folded {
+    fn spec(&self) -> jl_gpu::ConvSpec<'_> {
+        jl_gpu::ConvSpec {
+            k: self.k,
+            stride: self.stride,
+            pad: self.pad,
+            cin: self.cin,
+            cout: self.cout,
+            weight: &self.packed,
+            bias: &self.bias,
+        }
+    }
+}
+
+/// The whole network's folded weights (kept only until the GPU network is built).
+#[derive(Debug)]
+pub struct FoldedNet {
+    stem: Folded,
+    blocks: Vec<(Folded, Folded, Option<Folded>)>,
+}
+
+impl FoldedNet {
+    /// The network for [`jl_gpu::GpuBackbone::new`].
+    #[must_use]
+    pub fn spec(&self) -> jl_gpu::NetSpec<'_> {
+        jl_gpu::NetSpec {
+            stem: self.stem.spec(),
+            blocks: self
+                .blocks
+                .iter()
+                .map(|(c1, c2, down)| jl_gpu::BlockSpec {
+                    c1: c1.spec(),
+                    c2: c2.spec(),
+                    down: down.as_ref().map(Folded::spec),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Conv {
     kernel: Kernel,
@@ -166,7 +218,7 @@ fn to_f32(x: f64) -> f32 {
 }
 
 impl Conv {
-    fn load(t: &Weights, conv: &str, bn: &str, stride: usize, pad: usize) -> Result<Self, CheckerError> {
+    fn load(t: &Weights, conv: &str, bn: &str, stride: usize, pad: usize) -> Result<(Self, Folded), CheckerError> {
         Self::load_with(t, conv, bn, stride, pad, true)
     }
 
@@ -177,7 +229,7 @@ impl Conv {
         stride: usize,
         pad: usize,
         allow_winograd: bool,
-    ) -> Result<Self, CheckerError> {
+    ) -> Result<(Self, Folded), CheckerError> {
         let (w, dims) = tensor_f64(t, &format!("{conv}.weight"))?;
         let &[cout, cin, kh, kw] = dims.as_slice() else {
             return Err(CheckerError::Shape(format!("{conv}.weight: {dims:?}, not 4-d")));
@@ -201,9 +253,20 @@ impl Conv {
             )));
         }
         let scale: Vec<f64> = gamma.iter().zip(&var).map(|(g, v)| g / (v + BN_EPS).sqrt()).collect();
-        let bias = (0..cout).map(|o| to_f32(mean[o].mul_add(-scale[o], beta[o]))).collect();
+        let bias: Vec<f32> = (0..cout).map(|o| to_f32(mean[o].mul_add(-scale[o], beta[o]))).collect();
         // folded weight (o, i, ky, kx)
         let wf = |o: usize, i: usize, ky: usize, kx: usize| w[((o * cin + i) * k + ky) * k + kx] * scale[o];
+        // the packed form (rows ordered (ky, kx, ci)): the direct convolution's, and the GPU's
+        let mut packed = vec![0.0_f32; k * k * cin * cout];
+        for o in 0..cout {
+            for i in 0..cin {
+                for ky in 0..k {
+                    for kx in 0..k {
+                        packed[((ky * k + kx) * cin + i) * cout + o] = to_f32(wf(o, i, ky, kx));
+                    }
+                }
+            }
+        }
         // Winograd where its 16 / 9 larger transformed weights stay small (<= 4 MB: layers 1-3); the 512-channel layer
         // runs on a 7x10 grid where a product of so few rows is bound by reading the weights
         let kernel = if allow_winograd && k == 3 && stride == 1 && pad == 1 && cin * cout <= 256 * 256 {
@@ -227,24 +290,31 @@ impl Conv {
             }
             Kernel::Winograd { u }
         } else {
-            let mut wt = vec![0.0_f32; k * k * cin * cout];
-            for o in 0..cout {
-                for i in 0..cin {
-                    for ky in 0..k {
-                        for kx in 0..k {
-                            wt[((ky * k + kx) * cin + i) * cout + o] = to_f32(wf(o, i, ky, kx));
-                        }
-                    }
-                }
+            Kernel::Packed {
+                wt: packed.clone(),
+                k,
+                stride,
+                pad,
             }
-            Kernel::Packed { wt, k, stride, pad }
         };
-        Ok(Self {
-            kernel,
-            bias,
+        let folded = Folded {
+            k,
+            stride,
+            pad,
             cin,
             cout,
-        })
+            packed,
+            bias: bias.clone(),
+        };
+        Ok((
+            Self {
+                kernel,
+                bias,
+                cin,
+                cout,
+            },
+            folded,
+        ))
     }
 
     const fn out_shape(&self, x: Shape) -> Shape {
@@ -584,32 +654,47 @@ impl ResNet18 {
     /// # Errors
     /// The file is unreadable or a tensor is missing.
     pub fn load(path: &Path) -> Result<Self, CheckerError> {
+        Self::load_folded(path).map(|(net, _)| net)
+    }
+
+    /// [`Self::load`], also returning the folded weights in the packed form (for the GPU network).
+    ///
+    /// # Errors
+    /// The file is unreadable or a tensor is missing.
+    pub fn load_folded(path: &Path) -> Result<(Self, FoldedNet), CheckerError> {
         let t = read_weights(path)?;
-        let stem = Conv::load(&t, "conv1", "bn1", 2, 3)?;
+        let (stem, f_stem) = Conv::load(&t, "conv1", "bn1", 2, 3)?;
         let mut blocks = Vec::with_capacity(8);
+        let mut f_blocks = Vec::with_capacity(8);
         for (layer, first_stride) in [(1_u8, 1_usize), (2, 2), (3, 2), (4, 2)] {
             for idx in 0..2_u8 {
                 let p = format!("layer{layer}.{idx}");
                 let stride = if idx == 0 { first_stride } else { 1 };
-                let down = if idx == 0 && layer > 1 {
-                    Some(Conv::load(
+                let (down, f_down) = if idx == 0 && layer > 1 {
+                    let (d, f) = Conv::load(
                         &t,
                         &format!("{p}.downsample.0"),
                         &format!("{p}.downsample.1"),
                         stride,
                         0,
-                    )?)
+                    )?;
+                    (Some(d), Some(f))
                 } else {
-                    None
+                    (None, None)
                 };
-                blocks.push(Block {
-                    c1: Conv::load(&t, &format!("{p}.conv1"), &format!("{p}.bn1"), stride, 1)?,
-                    c2: Conv::load(&t, &format!("{p}.conv2"), &format!("{p}.bn2"), 1, 1)?,
-                    down,
-                });
+                let (c1, f1) = Conv::load(&t, &format!("{p}.conv1"), &format!("{p}.bn1"), stride, 1)?;
+                let (c2, f2) = Conv::load(&t, &format!("{p}.conv2"), &format!("{p}.bn2"), 1, 1)?;
+                blocks.push(Block { c1, c2, down });
+                f_blocks.push((f1, f2, f_down));
             }
         }
-        Ok(Self { stem, blocks })
+        Ok((
+            Self { stem, blocks },
+            FoldedNet {
+                stem: f_stem,
+                blocks: f_blocks,
+            },
+        ))
     }
 
     /// The normalised input buffer for an `h x w` image (channel-last RGB), to be filled by the caller.
@@ -732,8 +817,8 @@ mod tests {
     fn winograd_matches_direct() -> Result<(), CheckerError> {
         let (cin, cout) = (8, 16);
         let t = tensors(cin, cout);
-        let wino = Conv::load_with(&t, "c", "b", 1, 1, true)?;
-        let direct = Conv::load_with(&t, "c", "b", 1, 1, false)?;
+        let (wino, _) = Conv::load_with(&t, "c", "b", 1, 1, true)?;
+        let (direct, _) = Conv::load_with(&t, "c", "b", 1, 1, false)?;
         if !matches!(wino.kernel, Kernel::Winograd { .. }) || !matches!(direct.kernel, Kernel::Packed { .. }) {
             return Err(CheckerError::Frame("kernel forms".to_owned()));
         }
