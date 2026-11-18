@@ -134,13 +134,14 @@ pub(crate) fn frame_arrays<'py>(frames: &Bound<'py, PyAny>) -> PyResult<Vec<(Str
                 .map_or_else(|_| "?".to_owned(), |n| n.to_string())
         ))
     })?;
-    let np = py.import("numpy")?;
     let mut out = Vec::with_capacity(d.len());
     for (k, v) in d.iter() {
         let name = k.str()?.to_string();
         let arr = match v.extract::<PyReadonlyArray3<'py, u8>>() {
             Ok(a) if a.is_c_contiguous() => a,
             Ok(_) | Err(_) => {
+                // the slow path only (the robot's frames are contiguous uint8 already)
+                let np = py.import("numpy")?;
                 let a = np
                     .getattr("asarray")?
                     .call1((v,))?
@@ -189,25 +190,29 @@ fn opt_bool(d: &Bound<'_, PyDict>, key: &str) -> Option<bool> {
         .and_then(|v| v.is_truthy().ok())
 }
 
-fn arm_sensors(d: &Bound<'_, PyDict>, side: &str) -> ArmSensors {
-    ArmSensors {
-        gripper_opening: opt_f64(d, &format!("{side}_gripper_opening_mm")).map(jl_core::Metres::from_mm),
-        gripper_effort: opt_f64(d, &format!("{side}_gripper_effort")),
-        closed_on_object: opt_bool(d, &format!("{side}_gripper_closed_on_object")),
-        arm_moving: opt_bool(d, &format!("{side}_arm_moving")),
-    }
-}
-
-const TYPED_SENSORS: [&str; 8] = [
+/// One arm's sensor keys: gripper opening (mm), gripper effort, closed on an object, arm moving.
+type ArmKeys = [&'static str; 4];
+const LEFT_KEYS: ArmKeys = [
     "left_gripper_opening_mm",
     "left_gripper_effort",
     "left_gripper_closed_on_object",
     "left_arm_moving",
+];
+const RIGHT_KEYS: ArmKeys = [
     "right_gripper_opening_mm",
     "right_gripper_effort",
     "right_gripper_closed_on_object",
     "right_arm_moving",
 ];
+
+fn arm_sensors(d: &Bound<'_, PyDict>, [opening, effort, closed, moving]: ArmKeys) -> ArmSensors {
+    ArmSensors {
+        gripper_opening: opt_f64(d, opening).map(jl_core::Metres::from_mm),
+        gripper_effort: opt_f64(d, effort),
+        closed_on_object: opt_bool(d, closed),
+        arm_moving: opt_bool(d, moving),
+    }
+}
 
 /// The sensor block.
 pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
@@ -215,13 +220,13 @@ pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
         return Sensors::default();
     };
     let mut s = Sensors {
-        left: arm_sensors(d, "left"),
-        right: arm_sensors(d, "right"),
+        left: arm_sensors(d, LEFT_KEYS),
+        right: arm_sensors(d, RIGHT_KEYS),
         ..Sensors::default()
     };
     for (k, v) in d.iter() {
         let Ok(key) = k.extract::<String>() else { continue };
-        if TYPED_SENSORS.contains(&key.as_str()) {
+        if LEFT_KEYS.contains(&key.as_str()) || RIGHT_KEYS.contains(&key.as_str()) {
             continue;
         }
         let val = match to_json(&v) {
