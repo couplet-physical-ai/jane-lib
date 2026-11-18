@@ -17,6 +17,13 @@ use crate::conv;
 
 /// The routine as the library sees it: the supervisor, lazily its routine instance, and the bridge adapter
 /// (`handle(sup, request_json) -> reply_json`) for capabilities outside the typed methods.
+///
+/// The bridge wire (the FFI contract): a request is jl-core's `RoutineRequest` as JSON (`{"op": ..., fields}`), a
+/// reply its `RoutineReply` (`{"kind": ..., fields}`), or `{"kind": "error", "reason": text}` for a routine that
+/// raised (read as a `RoutineError` with that text). A point cloud (`points`) may be a list of `[x, y, z]` or packed
+/// as `{"f32le": "<base64>"}`: standard base64 (padded) over little-endian `f32` x, y, z triples; a malformed pack
+/// (bad base64, a length that is not a whole number of points, a coordinate that is not finite) is refused with
+/// jl-core's `PointsWireError`, never read as an empty cloud.
 #[derive(Debug)]
 pub struct PyRoutine {
     sup: Py<PyAny>,
