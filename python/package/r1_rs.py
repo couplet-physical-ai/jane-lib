@@ -1,0 +1,17 @@
+"""The bench library, round 1 (generic, compiled build): skills for any pick-and-place task.
+
+The design is the jane-lib repository's docs/design-generic.md. The brain is the compiled `jane_lib` extension next to
+this file (jl-skills and jl-tasks of the jane-lib workspace); `bridge.py` is the one adapter to the routine.
+`make(sup)` is what the supervisor loads.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import bridge, jane_lib
+
+MODELS = Path(__file__).resolve().parents[1] / "models"
+
+
+def make(sup):
+    return jane_lib.make_generic(sup, bridge, MODELS)

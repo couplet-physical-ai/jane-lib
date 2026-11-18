@@ -623,6 +623,7 @@ dependencies = [
  "jl-core",
  "jl-r1",
  "jl-skills",
+ "jl-task-p4a",
  "numpy",
  "pyo3",
  "serde_json",
@@ -644,6 +645,7 @@ dependencies = [
  "jl-core",
  "num-traits",
  "rayon",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]

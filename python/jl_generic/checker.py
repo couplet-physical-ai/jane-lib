@@ -1,0 +1,90 @@
+"""The hand checker: P(a person's hand is in the work area) from the top frame, with a bench-relative gate.
+
+Network: the frozen ImageNet ResNet-18 (512 features, `models/resnet18.safetensors`) and a logistic head
+(`models/hand.json`: coef, intercept, band, side). Input: RGB, bilinear resize to short side `side`, ImageNet
+normalisation, no crop. The gate keeps the running minimum `b` of the raw probability over the last WINDOW ticks
+(capped at B_MAX) once MIN_TICKS ticks are in, and answers `(p - b) / (1 - b)`: a constant bias of an unfamiliar
+bench is removed, a hand entering the view still rises above it.
+"""
+from __future__ import annotations
+
+import json
+import struct
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+WINDOW = 30
+MIN_TICKS = 5
+B_MAX = 0.6
+MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+STD = np.array([0.229, 0.224, 0.225], np.float32)
+
+
+class Gate:
+    def __init__(self):
+        self.hist: deque = deque(maxlen=WINDOW)
+
+    def __call__(self, p: float) -> float:
+        b = min(min(self.hist), B_MAX) if len(self.hist) >= MIN_TICKS else 0.0
+        self.hist.append(p)
+        return max(0.0, min(1.0, (p - b) / (1.0 - b)))
+
+
+def read_safetensors(path: Path) -> dict:
+    """name -> float32 array (the safetensors layout: header length, JSON header, raw little-endian data)."""
+    raw = Path(path).read_bytes()
+    n = struct.unpack("<Q", raw[:8])[0]
+    head = json.loads(raw[8:8 + n])
+    base = 8 + n
+    out = {}
+    for k, v in head.items():
+        if k == "__metadata__":
+            continue
+        if v["dtype"] != "F32":
+            raise ValueError(f"{k}: dtype {v['dtype']}")
+        a, b = v["data_offsets"]
+        out[k] = np.frombuffer(raw, np.float32, (b - a) // 4, base + a).reshape(v["shape"])
+    return out
+
+
+class HandChecker:
+    def __init__(self, models: Path, threads: int = 2):
+        import torch
+        import torchvision
+
+        torch.set_num_threads(threads)
+        models = Path(models)
+        h = json.loads((models / "hand.json").read_text())
+        self.coef = np.asarray(h["coef"], np.float32)
+        self.b = float(h["intercept"])
+        self.lo, self.hi = (float(v) for v in h["band"])
+        self.side = int(h.get("side", 224))
+        net = torchvision.models.resnet18(weights=None)
+        sd = {k: torch.from_numpy(v.copy()) for k, v in read_safetensors(models / "resnet18.safetensors").items()}
+        net.fc = torch.nn.Identity()
+        res = net.load_state_dict(sd, strict=False)
+        bad = [k for k in res.missing_keys if not k.endswith("num_batches_tracked")] + list(res.unexpected_keys)
+        if bad:
+            raise ValueError(f"backbone tensors do not match: {bad[:4]}")
+        self.dev = "cuda" if torch.cuda.is_available() else "cpu"
+        self.net = net.eval().to(self.dev)
+
+    def prep(self, rgb):
+        import torch
+        from PIL import Image
+
+        im = Image.fromarray(np.asarray(rgb)[..., :3].astype(np.uint8)).convert("RGB")
+        w, h = im.size
+        s = self.side / min(w, h)
+        im = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.BILINEAR)
+        x = (np.asarray(im, np.float32) / 255.0 - MEAN) / STD
+        return torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))[None]
+
+    def raw(self, rgb) -> float:
+        import torch
+
+        with torch.no_grad():
+            f = self.net(self.prep(rgb).to(self.dev))[0].float().cpu().numpy()
+        return float(1.0 / (1.0 + np.exp(-(f @ self.coef + self.b))))

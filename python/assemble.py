@@ -1,0 +1,58 @@
+"""Assemble the two library packages (`{library/r1.py, models/*}`, as install_library takes them).
+
+    python assemble.py --models MODELS_DIR --out OUT_DIR [--so jane_lib.abi3.so]
+
+OUT_DIR/generic-py: the Python build (library/jl_generic/), OUT_DIR/generic-rs: the compiled build (the x86_64 abi3
+extension given by --so). Both carry the same bridge.py and models/ (hand.json, resnet18.safetensors).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def files_sha(d: Path) -> str:
+    h = hashlib.sha256()
+    for p in sorted(x for x in d.rglob("*") if x.is_file() and "__pycache__" not in x.parts):
+        h.update(str(p.relative_to(d)).encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:8]
+
+
+def common(dst: Path, models: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    (dst / "library").mkdir(parents=True)
+    (dst / "models").mkdir()
+    (dst / "library" / "__init__.py").write_text("")
+    shutil.copy2(HERE / "bridge.py", dst / "library" / "bridge.py")
+    shutil.copy2(HERE / "package" / "test_r1.py", dst / "library" / "test_r1.py")
+    head = models / "hand.json" if (models / "hand.json").exists() else models / "hand_r1.json"
+    shutil.copyfile(head, dst / "models" / "hand.json")
+    shutil.copyfile(models / "resnet18.safetensors", dst / "models" / "resnet18.safetensors")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--so", type=Path)
+    a = ap.parse_args()
+    py = a.out / "generic-py"
+    common(py, a.models)
+    shutil.copy2(HERE / "package" / "r1_py.py", py / "library" / "r1.py")
+    shutil.copytree(HERE / "jl_generic", py / "library" / "jl_generic", ignore=shutil.ignore_patterns("__pycache__"))
+    print(f"{py} sha {files_sha(py)}")
+    if a.so is not None:
+        rs = a.out / "generic-rs"
+        common(rs, a.models)
+        shutil.copy2(HERE / "package" / "r1_rs.py", rs / "library" / "r1.py")
+        shutil.copyfile(a.so, rs / "library" / "jane_lib.abi3.so")
+        print(f"{rs} sha {files_sha(rs)}")
+
+
+if __name__ == "__main__":
+    main()
