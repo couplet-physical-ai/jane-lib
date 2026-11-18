@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use jl_core::{
-    Arm, Attempt, BoxItem, CandidateFilters, CollisionSpec, DecisionPoint, Description, GraspCandidate, Joints, Library,
-    Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest, RoutineResult, SphereHit, SphereSearch,
-    Station, StationId, Step, Transform, Verdict, Yaw,
+    Arm, Attempt, AttemptFacts, BoxItem, CandidateFilters, CollisionSpec, DecisionPoint, Description, GraspCandidate,
+    Items, Joints, Leftover, Library, Note, Occupant, Plane, PointCloud, Points, Routine, RoutineError, RoutineReply,
+    RoutineRequest, RoutineResult, SphereHit, SphereSearch, Station, StationId, Step, StepOutcome, ToolPose, Transform,
+    Verdict, Verified, Yaw,
 };
 use jl_skills::library::Generic;
 use serde::Deserialize;
@@ -58,36 +59,28 @@ const fn item(x: f64, y: f64) -> BoxItem {
 }
 
 impl Scripted {
-    fn answer(&self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
-        Ok(match req {
+    fn answer(&self, req: &RoutineRequest) -> RoutineReply {
+        match req {
             RoutineRequest::Describe => RoutineReply::Description(self.desc.clone()),
-            RoutineRequest::Notes { .. } => RoutineReply::Notes {
-                notes: vec![
-                    Note { event: "plan_task".to_owned(), fields: serde_json::Map::new() },
-                    Note {
-                        event: "plan".to_owned(),
-                        fields: serde_json::from_str(r#"{"label": "pre-grasp", "side": "left"}"#)
-                            .map_err(|e| RoutineError(e.to_string()))?,
-                    },
-                ],
-            },
-            RoutineRequest::ArmPose { .. } => RoutineReply::Pose { position: [0.4, 0.1, 0.2], yaw: 1.0 },
-            RoutineRequest::Points { .. } => RoutineReply::Points { points: Points(table_with_ball()) },
-            RoutineRequest::Look { .. } | RoutineRequest::WristLook { .. } | RoutineRequest::LookBehind { .. } => {
-                RoutineReply::Items { items: vec![item(0.40, 0.10), item(0.33, 0.11)], target: Some(0) }
+            RoutineRequest::LastAttempt => RoutineReply::Attempt(AttemptFacts { arm: Some(Arm::Left), approached: true }),
+            RoutineRequest::ArmPose(_) => RoutineReply::Pose(ToolPose { position: [0.4, 0.1, 0.2], yaw: 1.0 }),
+            RoutineRequest::Points(_) => RoutineReply::Points(PointCloud { points: Points(table_with_ball()) }),
+            RoutineRequest::Look(_) | RoutineRequest::WristLook(_) | RoutineRequest::LookBehind(_) => {
+                RoutineReply::Items(Items { items: vec![item(0.40, 0.10), item(0.33, 0.11)], target: Some(0) })
             }
-            RoutineRequest::VerifyPlace => RoutineReply::Verified { ok: false, item: None },
-            RoutineRequest::PlaceLeftover => RoutineReply::Leftover { item: Some(item(0.2, 0.2)) },
-            RoutineRequest::PlaceOccupant => RoutineReply::Occupant { item: Some(item(0.2, 0.2)), step: Some(1) },
-            RoutineRequest::PushAside { .. } | RoutineRequest::MoveAside { .. } | RoutineRequest::Relocate { .. } => {
-                RoutineReply::Step { ok: true, reason: String::new() }
+            RoutineRequest::VerifyPlace => RoutineReply::Verified(Verified { ok: false, item: None }),
+            RoutineRequest::PlaceLeftover => RoutineReply::Leftover(Leftover { item: Some(item(0.2, 0.2)) }),
+            RoutineRequest::PlaceOccupant => RoutineReply::Occupant(Occupant { item: Some(item(0.2, 0.2)), step: Some(1) }),
+            RoutineRequest::PushAside(_) | RoutineRequest::MoveAside(_) | RoutineRequest::Relocate(_) => {
+                RoutineReply::Step(StepOutcome { ok: true, reason: String::new() })
             }
-            RoutineRequest::SetRegionHalf { .. }
-            | RoutineRequest::SetObject { .. }
-            | RoutineRequest::SetGripDepth { .. }
-            | RoutineRequest::SetFilters { .. }
-            | RoutineRequest::MarkSearchRegion => RoutineReply::Done,
-        })
+            RoutineRequest::SetRegionHalf(_)
+            | RoutineRequest::SetObject(_)
+            | RoutineRequest::SetGripDepth(_)
+            | RoutineRequest::SetFilters(_)
+            | RoutineRequest::MarkSearchRegion
+            | RoutineRequest::MarkStepDone(_) => RoutineReply::Done,
+        }
     }
 }
 
@@ -202,7 +195,7 @@ impl Routine for Scripted {
     }
     fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
         self.ops.push(op_name(req));
-        self.answer(req)
+        Ok(self.answer(req))
     }
     fn install_filters(&mut self, _filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {
         no()

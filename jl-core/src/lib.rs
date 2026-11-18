@@ -19,6 +19,10 @@
 //! - a give-up cannot carry recovery code, only a retry can ([`Decision`], [`Step`]);
 //! - counters saturate instead of overflowing and report when their limit is reached ([`bounded`]);
 //! - a retry key can be tried once only ([`bounded::NoRepeat`]);
+//! - a bridge request is paired with its reply type, and a reply of another kind is one error ([`Request`],
+//!   [`Routine::ask`]);
+//! - lengths, angles and times are [`Metres`], [`Radians`] and [`Seconds`] (a bare `f64` only on the wire);
+//! - the errors a library handled are counted by [`ErrorKind`] ([`Library::take_errors`]);
 //! - the failure taxonomy is one exhaustive enum ([`FailureStage`]); string matching on failure text belongs in a
 //!   single adapter per library ([`FailureMap`]).
 //!
@@ -30,6 +34,7 @@
 pub mod answer;
 pub mod bounded;
 pub mod bridge;
+pub mod errors;
 pub mod failure;
 pub mod geometry;
 pub mod library;
@@ -37,15 +42,20 @@ pub mod obs;
 pub mod point;
 pub mod prob;
 pub mod routine;
+pub mod units;
 
 pub use answer::{
     AcceptAnswer, Confidence, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, MonitorProbs, Recovery, ReflexId,
     Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
 };
 pub use bridge::{
-    BoxItem, Description, Disc, FilterSet, ItemHint, ObjectModel, Region, RoutineFamily, RoutineReply, RoutineRequest,
-    Square, StepInfo, YawWindow, Zone,
+    ArmPose, AskError, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint, Items,
+    LastAttempt, Leftover, Look, LookBehind, MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, Occupant,
+    PlaceLeftover, PlaceOccupant, PointCloud, PushAside, Region, Relocate, Request, RoutineFamily, RoutineReply,
+    RoutineRequest, SetFilters, SetGripDepth, SetObject, SetRegionHalf, Square, StepInfo, StepOutcome, ToolPose,
+    Verified, VerifyPlace, WristLook, YawWindow, Zone,
 };
+pub use errors::{ErrorCounts, ErrorKind};
 pub use failure::{FailureMap, FailureStage};
 pub use geometry::{Joints, Plane, Points, PointsWireError, Transform, Yaw};
 pub use library::{HookResult, Library, LibraryError};
@@ -54,6 +64,7 @@ pub use point::{
     AcceptQuery, Action, Arm, Attempt, AttemptRecord, CheckId, DecisionPoint, MonitorChoice, TaskId, Verdict,
 };
 pub use prob::{Band, Prob};
+pub use units::{Metres, Radians, Seconds};
 pub use routine::{
     CandidateFilters, CollisionSpec, Detached, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Kept, Routine,
     RoutineError, RoutineResult, SphereHit, SphereSearch, Station, StationId,

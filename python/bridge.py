@@ -151,12 +151,22 @@ def describe(sup, st, a) -> dict:
     return out
 
 
-def notes(sup, st, a) -> dict:
-    want = set(a.get("events") or ())
-    ev = list(getattr(st, "events", None) or [])[int(a.get("since", 0)):]
-    return {"kind": "notes", "notes": [{"event": str(e.get("event", "")),
-                                        "fields": {k: v for k, v in e.items() if k != "event"}}
-                                       for e in ev if not want or e.get("event") in want]}
+NOTE_EVENTS = ("plan_task", "plan", "linear", "plan_failed", "linear_failed")
+
+
+def last_attempt(sup, st, a) -> dict:
+    """What the routine's notes say of its last attempt (since its last plan_task note): the arm it moved last and
+    whether it planned a pre-grasp."""
+    ev = [e for e in (getattr(st, "events", None) or []) if e.get("event") in NOTE_EVENTS]
+    k0 = max([i for i, e in enumerate(ev) if e.get("event") == "plan_task"], default=0)
+    arm, approached = None, False
+    for e in ev[k0:]:
+        side = e.get("side")
+        if isinstance(side, str) and side in ARMS:
+            arm = side
+        if e.get("event") in ("plan", "plan_failed") and "pre-grasp" in str(e.get("label") or ""):
+            approached = True
+    return {"kind": "attempt", "arm": None if arm is None else arm.capitalize(), "approached": approached}
 
 
 def arm_pose(sup, st, a) -> dict:
@@ -262,6 +272,16 @@ def set_grip_depth(sup, st, a) -> dict:
     return DONE
 
 
+def mark_step_done(sup, st, a) -> dict:
+    if family(st) != "box":
+        return _unsupported("a step seen done")
+    if not getattr(st, "_jl_wrapped", False):
+        st._jl_wrapped = True
+        _wrap_box(st)
+    st._jl_done_step = int(a["step"])
+    return DONE
+
+
 def mark_search_region(sup, st, a) -> dict:
     if family(st) != "sphere":
         return _unsupported("the supervisor's search region")
@@ -302,8 +322,15 @@ def _in_zone(xy, zone) -> bool:
     return any(math.hypot(xy[0] - d["xy"][0], xy[1] - d["xy"][1]) < d["radius"] for d in zone.get("discs") or [])
 
 
+def _step_now(st):
+    """The routine's current step (box routines), else None."""
+    return st.steps.index(st.cur) if family(st) == "box" else None
+
+
 def _flt(st) -> dict:
-    return getattr(st, "_jl_filters", None) or {}
+    """The filter set, while the routine is at the step it was made for (a set with no step: always)."""
+    f = getattr(st, "_jl_filters", None) or {}
+    return f if f.get("step") is None or f.get("step") == _step_now(st) else {}
 
 
 def _wrap_sphere(st) -> None:
@@ -413,10 +440,10 @@ def _wrap_box(st) -> None:
         return cs, it
 
     def run_step(action):
-        f = _flt(st)
-        if f.get("done_step") is not None and int(f["done_step"]) == st.steps.index(st.cur):
-            f["done_step"] = None
-            st.note("step_done_seen", step=st.steps.index(st.cur), how="a second view of the place")
+        done = getattr(st, "_jl_done_step", None)
+        if done is not None and done == st.steps.index(st.cur):
+            st._jl_done_step = None
+            st.note("step_done_seen", step=done, how="a second view of the place")
             return {"success": True, "reason": "", "attempts": 0}
         return o_step(action)
 
@@ -448,10 +475,10 @@ def relocate(sup, st, a) -> dict:
 
 
 _OPS = {
-    "describe": describe, "notes": notes, "arm_pose": arm_pose, "points": points, "look": look,
+    "describe": describe, "last_attempt": last_attempt, "arm_pose": arm_pose, "points": points, "look": look,
     "wrist_look": wrist_look, "look_behind": look_behind, "verify_place": verify_place,
     "place_leftover": place_leftover, "place_occupant": place_occupant, "set_region_half": set_region_half,
     "set_object": set_object, "set_grip_depth": set_grip_depth, "set_filters": set_filters,
-    "mark_search_region": mark_search_region, "push_aside": push_aside, "move_aside": move_aside,
+    "mark_search_region": mark_search_region, "mark_step_done": mark_step_done, "push_aside": push_aside, "move_aside": move_aside,
     "relocate": relocate,
 }

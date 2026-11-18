@@ -23,24 +23,9 @@ try:  # the supervisor's base class when the robot stack is on the path
 except Exception:  # noqa: BLE001 - offline replay
     _Base = object
 
-NOTE_EVENTS = ["plan_task", "plan", "linear", "plan_failed", "linear_failed"]
 INSTANT_S = 0.5
 HAND_GATE = 0.65
 VERSION = "generic-py-1"
-
-
-def approach_facts(notes: list[dict]) -> tuple[str | None, bool]:
-    """From the routine's notes since its last plan_task: the arm it moved last and whether it planned a pre-grasp."""
-    k0 = max([i for i, n in enumerate(notes) if n.get("event") == "plan_task"], default=0)
-    arm, approached = None, False
-    for n in notes[k0:]:
-        fl = n.get("fields") or {}
-        side = fl.get("side")
-        if isinstance(side, str) and side in ("left", "right"):
-            arm = side
-        if n.get("event") in ("plan", "plan_failed") and "pre-grasp" in str(fl.get("label") or ""):
-            approached = True
-    return arm, approached
 
 
 class Generic(_Base):
@@ -111,9 +96,10 @@ class Generic(_Base):
         step = desc.get("step") or {}
         arm, approached = None, False
         if fam is not Family.OTHER:
-            r = self.call({"op": "notes", "since": 0, "events": NOTE_EVENTS})
-            if isinstance(r, dict) and r.get("kind") == "notes":
-                arm, approached = approach_facts(r["notes"])
+            r = self.call({"op": "last_attempt"})
+            if isinstance(r, dict) and r.get("kind") == "attempt":
+                arm = None if r.get("arm") is None else str(r["arm"]).lower()
+                approached = bool(r.get("approached"))
         arm = (verdict or {}).get("arm") if (verdict or {}).get("arm") in ("left", "right") else arm
         yaw = None
         if approached and arm is not None:

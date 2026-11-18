@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::{RoutineReply, RoutineRequest};
+use crate::bridge::{AskError, Request, RoutineReply, RoutineRequest};
 use crate::geometry::{Joints, Plane, Points, Transform, Yaw};
 use crate::obs::Note;
 use crate::point::Arm;
@@ -351,6 +351,22 @@ pub trait Routine {
     /// # Errors
     /// The routine raised, or it has no such capability.
     fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply>;
+
+    /// A bridge request with its typed reply (see [`crate::bridge::Request`]).
+    ///
+    /// # Errors
+    /// [`AskError::Routine`]: the routine raised or could not carry it out; [`AskError::UnexpectedReply`]: it
+    /// answered with a reply of another kind.
+    fn ask<Q: Request>(&mut self, q: Q) -> Result<Q::Reply, AskError>
+    where
+        Self: Sized,
+    {
+        let req: RoutineRequest = q.into();
+        let op = req.op();
+        let reply = self.bridge(&req).map_err(|error| AskError::Routine { op, error })?;
+        let got = reply.kind();
+        Q::reply(reply).ok_or(AskError::UnexpectedReply { op, got })
+    }
 
     // ---------------------------------------------------------------- candidate filters
     /// Installs candidate filters on this routine instance. `Ok(false)`: the routine has no such choices to filter.

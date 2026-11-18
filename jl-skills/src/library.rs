@@ -9,10 +9,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use jl_core::{
-    AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, Frame, HoldAnswer, HookResult, Library,
-    LibraryError,
-    MonitorAnswer, MonitorProbs, Note, Observation, Prob, ReflexId, RetryKind, Routine, RoutineFamily as Family,
-    RoutineReply, RoutineRequest, RuleId,
+    AcceptAnswer, AcceptQuery, Arm, ArmPose, Confidence, Decision, DecisionPoint, Describe, Frame, HoldAnswer,
+    HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind,
+    Routine, RoutineFamily as Family, RuleId,
 };
 
 use crate::failures::classify;
@@ -22,8 +21,6 @@ use crate::tasks::TaskModule;
 
 /// The library's version string.
 pub const VERSION: &str = "generic-rs-1";
-/// The routine notes a decision reads.
-pub const NOTE_EVENTS: [&str; 5] = ["plan_task", "plan", "linear", "plan_failed", "linear_failed"];
 /// An attempt shorter than this (s) made no motion.
 pub const INSTANT_S: f64 = 0.5;
 /// A gated hand probability at or above this counts as a hand seen.
@@ -67,23 +64,6 @@ impl Gate {
         self.hist.push_back(p);
         ((p - b) / (1.0 - b)).clamp(0.0, 1.0)
     }
-}
-
-/// From the routine's notes since its last `plan_task`: the arm it moved last and whether it planned a pre-grasp.
-#[must_use]
-pub fn approach_facts(notes: &[Note]) -> (Option<Arm>, bool) {
-    let k0 = notes.iter().rposition(|n| n.event == "plan_task").unwrap_or(0);
-    let mut arm = None;
-    let mut approached = false;
-    for n in notes.iter().skip(k0) {
-        if let Some(a) = n.text("side").and_then(|s| Arm::parse(s).ok()) {
-            arm = Some(a);
-        }
-        if (n.event == "plan" || n.event == "plan_failed") && n.text("label").is_some_and(|l| l.contains("pre-grasp")) {
-            approached = true;
-        }
-    }
-    (arm, approached)
 }
 
 fn prob(p: f64) -> Prob {
@@ -135,26 +115,19 @@ impl Generic {
 
     fn facts<R: Routine>(&self, routine: &mut R, verdict_arm: Option<Arm>) -> Facts {
         let mut s = lock(&self.shared);
-        s.desc = match routine.bridge(&RoutineRequest::Describe) {
-            Ok(RoutineReply::Description(d)) => Some(d),
-            Ok(_) | Err(_) => None,
-        };
+        s.desc = routine.ask(Describe).ok();
         let family = s.desc.as_ref().map_or(Family::Other, |d| d.family);
         let step = s.desc.as_ref().and_then(|d| d.step.clone());
         drop(s);
         let (mut arm, mut approached) = (None, false);
-        if !matches!(family, Family::Other) {
-            let req = RoutineRequest::Notes { since: 0, events: NOTE_EVENTS.iter().map(|&e| e.to_owned()).collect() };
-            if let Ok(RoutineReply::Notes { notes }) = routine.bridge(&req) {
-                (arm, approached) = approach_facts(&notes);
-            }
+        if !matches!(family, Family::Other)
+            && let Ok(a) = routine.ask(LastAttempt)
+        {
+            (arm, approached) = (a.arm, a.approached);
         }
         let arm = verdict_arm.or(arm);
         let arm_yaw = match (approached, arm) {
-            (true, Some(a)) => match routine.bridge(&RoutineRequest::ArmPose { arm: a }) {
-                Ok(RoutineReply::Pose { yaw, .. }) => Some(yaw).filter(|y| y.is_finite()),
-                Ok(_) | Err(_) => None,
-            },
+            (true, Some(a)) => routine.ask(ArmPose { arm: a }).ok().map(|p| p.yaw).filter(|y| y.is_finite()),
             (true | false, _) => None,
         };
         Facts {
