@@ -383,7 +383,7 @@ pub(crate) fn run_approach<R: TransferRoutine + 'static>(
         (st.fail_side, bad, st.last_fail.clone())
     };
     let mut out = serde_json::Map::new();
-    out.insert("approach_step".to_owned(), json!(step.as_str()));
+    out.insert("variant".to_owned(), json!(step.as_str()));
     out.insert("fail_side".to_owned(), arm_json(fail_side));
     out.insert("bad_yaws_deg".to_owned(), Value::Array(bad_deg));
     let side = lf.side.or(fail_side);
