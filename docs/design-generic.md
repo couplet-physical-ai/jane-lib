@@ -238,16 +238,29 @@ build counts all of it itself.
   there from the start, is never learned as background. On the training logs `b` stays near 0, so the answers are the
   round-1 answers (1 false tick in 14,778 on runs without a hand); on an unfamiliar bench a constant bias up to 0.3 is
   removed, while a hand entering the view still rises above it.
-- Answers: a sure answer or none. Below the band's low edge (0.05): no hand (CONTINUE). At or above 0.65 (the
-  supervisor's hand gate): a hand (PAUSE, P(PAUSE) = hand). In between: no answer. The reason is the supervisor's
-  semantics: with no slower layer it applies an unsure answer like a sure one, and an unsure hand of 0.3-0.65 during a
-  hold keeps the arm waiting (up to 8 s, re-armed every cycle); no answer there counts as clear, and with a slower
-  layer it is asked instead. ABORT_STAGE is never answered (the logs hold too few aborts to learn from).
-- On the training logs (P4a, 366 runs without a person's hand, 14,778 ticks): r1's raw answers and the gated ones
-  both put 0.05 % of ticks in 0.3-0.65 and 1 tick at a sure hand; hold ticks that keep the arm waiting: 0 of 721 for
-  both. On the 37 runs with a hand (2,544 ticks): 21 ticks at a sure hand and 6 runs reaching one, for both; hold
-  ticks that keep waiting: r1 15 of 175, generic 8 of 175 (unsure ones no longer hold); generic gives no answer on
-  2.75 % of those ticks.
+- **monitor answers sure or not at all.** Below the band's low edge (0.05) it answers no hand (CONTINUE). At or above
+  0.65 (the supervisor's hand gate) it answers a hand (PAUSE, P(PAUSE) = hand). In between it gives no answer. The
+  reason is the supervisor's semantics: with no slower layer it applies an unsure answer like a sure one. With a
+  slower layer, that layer is asked instead. ABORT_STAGE is never answered (the logs hold too few aborts to learn from).
+- **hold answers an unsure hand as it reads, not confident: a deliberate exception** (the overseer's ruling, review pass 1).
+  - A hold starts only after a sure hand.
+  - With no slower layer, the supervisor keeps the arm waiting while the answered hand is at or above its clear gate
+    (0.3; up to 8 s), which is round-1's rule. With a slower layer, that layer is asked.
+  - Keeping the wait while the hand reads unsure is the conservative side for a real hand leaving the work area.
+  - Not an error path: a reading that fails (no top frame, a checker error, a value that is not finite) is no answer,
+    and a checker failure is counted. The two are separate in the code (`HandReading::{Sure, Unsure}` in Rust,
+    `HandReading(hand, sure)` in Python).
+- **On the training logs** (`python/make_hand_replay.py` → `jl-skills/tests/data/hand-replay.json`; checked by
+  `tests/hand_replay.rs` and `python/tests`: both builds' answers equal tick for tick):
+  - 418 shifts, 40 of them with a person's hand.
+  - Hold ticks that keep the arm waiting:
+    - shifts with a hand: 15 of 195 (round-1's rule: 15);
+    - after the hand has left (the scene's own hand timeline): 0 of 98;
+    - shifts without a hand: 0 of 733.
+  - Before this exception, generic kept the arm waiting on 8 of those hold ticks. All 7 it gave up were frames with the
+    hand still in the scene (raw 0.40-0.56, gate baseline 0): 1 while the hand carried the item, 6 while it moved away.
+  - Monitor ticks on shifts without a hand: 1 sure-hand tick in 14,778 and 0.05 % in 0.3-0.65, for round-1 and generic
+    alike.
 - No other learned checker: the object checks are geometric (section 7).
 
 ## 9. The routine bridge

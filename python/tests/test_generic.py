@@ -83,6 +83,30 @@ def test_an_unfamiliar_bench_is_learned_and_a_hand_still_rises():
     assert all(h is not None and h < 0.05 for h in got[10:2 * WINDOW]) and is_hand(got[-1])
 
 
+def test_an_unsure_hand_is_no_answer_to_monitor_and_an_unconfident_hand_to_hold():
+    lib = _lib([0.5])
+    assert lib.monitor({"top": 0}, {}, "") is None
+    assert lib.hold({"top": 0}, {}, "") == {"hand": 0.5, "confident": False}
+    assert lib.take_errors() == {}
+
+
+def test_hand_gate_on_the_training_shifts():
+    """The Python build's answers on the recorded training shifts are the fixture's (which the Rust build matches), and
+    the hold ticks that keep the arm waiting: as many as the round-1 rule with a hand present, none after it left or
+    without a hand."""
+    import json
+
+    from make_hand_replay import answers, counts
+    fx = json.loads((Path(__file__).resolve().parents[2] / "jl-skills/tests/data/hand-replay.json").read_text())
+    got = [answers(s) for s in fx["shifts"]]
+    assert got == fx["answers"]
+    c = counts(fx["shifts"], got)
+    assert c == fx["counts"]
+    assert c["hand_hold_after"][0] == 0 and c["no_hand_hold"][0] == 0 and c["hand_hold"][0] > 0
+    r1 = sum(p >= 0.3 for s in fx["shifts"] if s["hand"] for k, p, _ in s["ticks"] if k == "h")
+    assert c["hand_hold"][0] == r1
+
+
 def test_a_failing_checker_gives_no_answer_and_is_counted():
     lib = _lib([None, "raise", 0.8])
     got = _ticks(lib, "mhm")
