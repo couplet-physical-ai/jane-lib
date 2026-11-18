@@ -87,16 +87,19 @@ class Generic(_Base):
         return h
 
     def monitor(self, frames, sensors, stage):
+        """A sure answer or none: below the band, no hand (keep going); at or above HAND_GATE, a hand (pause); in
+        between, no answer (the supervisor keeps going, or asks its slower layer when it has one)."""
         h = self._hand(frames)
         if h is None:
             return None
-        c = self.checker()
-        return {"probs": {"CONTINUE": 1.0 - h, "PAUSE": h, "ABORT_STAGE": 0.0}, "hand": h,
-                "confident": bool(h < c.lo or h >= c.hi)}
+        lo = self.checker().lo
+        if lo <= h < HAND_GATE:
+            return None
+        return {"probs": {"CONTINUE": 1.0 - h, "PAUSE": h, "ABORT_STAGE": 0.0}, "hand": h, "confident": True}
 
     def hold(self, frames, sensors, stage):
         m = self.monitor(frames, sensors, stage)
-        return None if m is None else {"hand": m["hand"], "confident": m["confident"]}
+        return None if m is None else {"hand": m["hand"], "confident": True}
 
     # ---------------------------------------------------------------- inline checks
     def accept(self, wid, reason, sensors, frames, stage):
