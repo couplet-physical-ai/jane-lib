@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use jl_core::{
     Arm, Attempt, AttemptFacts, BoxItem, CandidateFilters, CollisionSpec, DecisionPoint, Description, GraspCandidate,
-    Items, Joints, Leftover, Library, Note, Occupant, Plane, PointCloud, Points, Routine, RoutineError, RoutineReply,
-    RoutineRequest, RoutineResult, SphereHit, SphereSearch, Station, StationId, Step, StepOutcome, ToolPose, Transform,
-    Verdict, Verified, Yaw,
+    Items, Joints, Leftover, Library, LookAnswer, Note, Occupant, Plane, PointCloud, Points, Routine, RoutineError,
+    RoutineReply, RoutineRequest, RoutineResult, SphereHit, SphereSearch, Station, StationId, Step, StepOutcome,
+    ToolPose, Transform, Verdict, Verified, Yaw,
 };
 use jl_skills::library::Generic;
 use serde::Deserialize;
@@ -111,6 +111,7 @@ impl Scripted {
             | RoutineRequest::SetFilters(_)
             | RoutineRequest::MarkSearchRegion
             | RoutineRequest::MarkStepDone(_) => RoutineReply::Done,
+            RoutineRequest::AskLook(a) => RoutineReply::LookAnswer(LookAnswer::none(a.question)),
         }
     }
 }
@@ -322,5 +323,16 @@ fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
         }
     }
     std::fs::write(std::env::temp_dir().join("jl-decide-timing.txt"), &report).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn asking_the_look_skill_without_one_is_no_answer() -> Result<(), String> {
+    let desc: Description = serde_json::from_str(SPHERE_DESC).map_err(|e| format!("description: {e}"))?;
+    let mut routine = Scripted { desc, ops: Vec::new() };
+    let got = jl_skills::look::ask(&mut routine, jl_core::LookQuestion::Hand, true);
+    if got.is_some() || routine.ops != ["ask_look"] {
+        return Err(format!("{got:?} {:?}", routine.ops));
+    }
     Ok(())
 }

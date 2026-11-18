@@ -11,6 +11,8 @@ Wire format (jl-core `RoutineRequest` / `RoutineReply`): a request is {"op": <sn
 Two routine families are served:
 - sphere: a routine with `stations` and `observe_top` (one sphere moved from a pick station to a place station);
 - box: a routine with `steps`, `region` and `wrist_look` (box items in taught regions, one or more steps).
+
+`ask_look` (the look skill, D61) is answered by the supervisor's `look`, whatever the family: no answer without it.
 """
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ def call(sup, req: dict) -> dict:
     if fn is None:
         return {"kind": "error", "reason": f"unknown request {op}"}
     try:
-        return fn(sup, sup.stask, req)
+        return fn(sup, getattr(sup, "stask", None) if op == "ask_look" else sup.stask, req)
     except Exception as e:  # noqa: BLE001 - the routine raised: the library reads it as "no information"
         return {"kind": "error", "reason": f"{op}: {e!r}"[:400]}
 
@@ -451,6 +453,26 @@ def _wrap_box(st) -> None:
         plan_grasp, grasp_poses, choose_arm, release_poses, look, run_step)
 
 
+# ------------------------------------------------------------------------------------------------ the look skill
+def ask_look(sup, st, a) -> dict:
+    """The look skill's answer to a typed question (vlm/key.py QUESTIONS), from the supervisor's `look` when the cell
+    has the skill; otherwise no answer. `fresh`: asked now, else the cached answer. A label comes back as {"text": ...}.
+    Choice and probability are the skill's own; jl-core checks the choice belongs to the question."""
+    q = str(a["question"])
+    out = {"kind": "look_answer", "question": q, "answer": None, "p": None, "age_s": 0.0}
+    fn = getattr(sup, "look", None)
+    if fn is None:
+        return out
+    r = fn(q, fresh=bool(a.get("fresh")))
+    if not isinstance(r, dict) or not isinstance(r.get("choice"), str) or not r["choice"]:
+        return out
+    p = r.get("p")
+    out["answer"] = {"text": r["choice"]} if q == "label" else r["choice"]
+    out["p"] = None if p is None else float(p)
+    out["age_s"] = float(r.get("age_s") or 0.0)
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ clearing moves
 def _step(r) -> dict:
     return {"kind": "step", "ok": bool(r.ok), "reason": str(r.reason or "")}
@@ -480,5 +502,5 @@ _OPS = {
     "place_leftover": place_leftover, "place_occupant": place_occupant, "set_region_half": set_region_half,
     "set_object": set_object, "set_grip_depth": set_grip_depth, "set_filters": set_filters,
     "mark_search_region": mark_search_region, "mark_step_done": mark_step_done, "push_aside": push_aside, "move_aside": move_aside,
-    "relocate": relocate,
+    "relocate": relocate, "ask_look": ask_look,
 }
