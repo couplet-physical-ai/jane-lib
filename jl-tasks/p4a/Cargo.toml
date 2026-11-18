@@ -1,0 +1,20 @@
+[package]
+name = "jl-task-p4a"
+description = "The P4a procedure's task module: its objects, stations and success checks, on the generic skills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jl-core = { workspace = true }
+jl-skills = { workspace = true }
+
+[lints]
+workspace = true

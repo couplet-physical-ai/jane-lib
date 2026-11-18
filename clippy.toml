@@ -1,0 +1,6 @@
+# Thresholds for the clippy-max workspace (Cargo.toml [workspace.lints]).
+too-many-arguments-threshold = 8
+cognitive-complexity-threshold = 30
+allow-unwrap-in-tests = false
+allow-expect-in-tests = false
+allow-indexing-slicing-in-tests = false

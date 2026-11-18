@@ -1,0 +1,399 @@
+//! Conversions between the supervisor's Python values and jl-core types.
+
+use jl_core::{
+    AcceptAnswer, Action, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames, HoldAnswer,
+    MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Stage, Step, Verdict,
+};
+use numpy::{PyReadonlyArray3, PyUntypedArrayMethods};
+use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use serde_json::{Map, Number, Value};
+
+use crate::PyRecovery;
+use crate::routine::PyRoutine;
+
+const MAX_DEPTH: u32 = 24;
+
+/// A Python value as JSON (None, bools, ints, floats, strings, lists/tuples, dicts, numpy arrays and scalars);
+/// anything else becomes its repr. NaN / infinite floats become null.
+pub(crate) fn to_json(obj: &Bound<'_, PyAny>) -> Value {
+    to_json_depth(obj, 0)
+}
+
+fn to_json_depth(obj: &Bound<'_, PyAny>, depth: u32) -> Value {
+    if depth > MAX_DEPTH {
+        return Value::String(repr(obj));
+    }
+    let next = depth.saturating_add(1);
+    if obj.is_none() {
+        return Value::Null;
+    }
+    if let Ok(b) = obj.cast::<PyBool>() {
+        return Value::Bool(b.is_true());
+    }
+    if obj.is_instance_of::<PyInt>() {
+        if let Ok(i) = obj.extract::<i64>() {
+            return Value::Number(i.into());
+        }
+        return obj
+            .extract::<f64>()
+            .ok()
+            .and_then(Number::from_f64)
+            .map_or(Value::Null, Value::Number);
+    }
+    if obj.is_instance_of::<PyFloat>() {
+        return obj
+            .extract::<f64>()
+            .ok()
+            .and_then(Number::from_f64)
+            .map_or(Value::Null, Value::Number);
+    }
+    if let Ok(s) = obj.cast::<PyString>() {
+        return s
+            .to_str()
+            .map_or_else(|_| Value::String(repr(obj)), |s| Value::String(s.to_owned()));
+    }
+    if let Ok(d) = obj.cast::<PyDict>() {
+        let mut m = Map::new();
+        for (k, v) in d.iter() {
+            let key = k.cast::<PyString>().map_or_else(|_| repr(&k), ToString::to_string);
+            m.insert(key, to_json_depth(&v, next));
+        }
+        return Value::Object(m);
+    }
+    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+        return obj.try_iter().map_or_else(
+            |_| Value::String(repr(obj)),
+            |it| Value::Array(it.flatten().map(|v| to_json_depth(&v, next)).collect()),
+        );
+    }
+    // numpy arrays and scalars: their Python equivalents
+    if obj.hasattr("tolist").unwrap_or(false)
+        && let Ok(v) = obj.call_method0("tolist")
+    {
+        return to_json_depth(&v, next);
+    }
+    Value::String(repr(obj))
+}
+
+fn repr(obj: &Bound<'_, PyAny>) -> String {
+    obj.repr()
+        .map_or_else(|_| "<unrepresentable>".to_owned(), |r| r.to_string())
+}
+
+/// JSON as a Python value (ints stay ints, floats stay floats).
+pub(crate) fn from_json<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match v {
+        Value::Null => py.None().into_bound(py),
+        Value::Bool(b) => PyBool::new(py, *b).to_owned().into_any(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.into_pyobject(py)?.into_any()
+            } else if let Some(u) = n.as_u64() {
+                u.into_pyobject(py)?.into_any()
+            } else {
+                n.as_f64().unwrap_or(f64::NAN).into_pyobject(py)?.into_any()
+            }
+        }
+        Value::String(s) => PyString::new(py, s).into_any(),
+        Value::Array(a) => {
+            let items = a.iter().map(|x| from_json(py, x)).collect::<PyResult<Vec<_>>>()?;
+            PyList::new(py, items)?.into_any()
+        }
+        Value::Object(m) => {
+            let d = PyDict::new(py);
+            for (k, x) in m {
+                d.set_item(k, from_json(py, x)?)?;
+            }
+            d.into_any()
+        }
+    })
+}
+
+/// The frames dict's arrays, borrowed read-only and made contiguous `uint8` (a copy only when they are not).
+pub(crate) fn frame_arrays<'py>(frames: &Bound<'py, PyAny>) -> PyResult<Vec<(String, PyReadonlyArray3<'py, u8>)>> {
+    let py = frames.py();
+    let Ok(d) = frames.cast::<PyDict>() else {
+        return Ok(Vec::new());
+    };
+    let np = py.import("numpy")?;
+    let mut out = Vec::with_capacity(d.len());
+    for (k, v) in d.iter() {
+        let name = k.str()?.to_string();
+        let arr = match v.extract::<PyReadonlyArray3<'py, u8>>() {
+            Ok(a) if a.is_c_contiguous() => a,
+            Ok(_) | Err(_) => {
+                let a = np
+                    .getattr("asarray")?
+                    .call1((v,))?
+                    .call_method1("astype", (np.getattr("uint8")?,))?;
+                let c = np.getattr("ascontiguousarray")?.call1((a,))?;
+                c.extract::<PyReadonlyArray3<'py, u8>>()?
+            }
+        };
+        out.push((name, arr));
+    }
+    Ok(out)
+}
+
+/// Borrowed frames over the arrays from [`frame_arrays`] (no copy). Frames that are not HxWx3/4 are skipped.
+pub(crate) fn frames_view<'a>(arrays: &'a [(String, PyReadonlyArray3<'_, u8>)]) -> Frames<'a> {
+    let mut f = Frames::new();
+    for (name, arr) in arrays {
+        let shape = arr.shape();
+        let (Some(&h), Some(&w), Some(&c)) = (shape.first(), shape.get(1), shape.get(2)) else {
+            continue;
+        };
+        let Ok(ch) = Channels::from_count(c) else { continue };
+        let Ok(px) = arr.as_slice() else { continue };
+        if let Ok(frame) = Frame::new(h, w, ch, px) {
+            f.insert(jl_core::CameraId::new(name.clone()), frame);
+        }
+    }
+    f
+}
+
+fn opt_f64(d: &Bound<'_, PyDict>, key: &str) -> Option<f64> {
+    d.get_item(key)
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_none())
+        .and_then(|v| v.extract::<f64>().ok())
+}
+
+fn opt_bool(d: &Bound<'_, PyDict>, key: &str) -> Option<bool> {
+    d.get_item(key)
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_none())
+        .and_then(|v| v.is_truthy().ok())
+}
+
+fn arm_sensors(d: &Bound<'_, PyDict>, side: &str) -> ArmSensors {
+    ArmSensors {
+        gripper_opening_mm: opt_f64(d, &format!("{side}_gripper_opening_mm")),
+        gripper_effort: opt_f64(d, &format!("{side}_gripper_effort")),
+        closed_on_object: opt_bool(d, &format!("{side}_gripper_closed_on_object")),
+        arm_moving: opt_bool(d, &format!("{side}_arm_moving")),
+    }
+}
+
+const TYPED_SENSORS: [&str; 8] = [
+    "left_gripper_opening_mm",
+    "left_gripper_effort",
+    "left_gripper_closed_on_object",
+    "left_arm_moving",
+    "right_gripper_opening_mm",
+    "right_gripper_effort",
+    "right_gripper_closed_on_object",
+    "right_arm_moving",
+];
+
+/// The sensor block.
+pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
+    let Ok(d) = obj.cast::<PyDict>() else {
+        return Sensors::default();
+    };
+    let mut s = Sensors {
+        left: arm_sensors(d, "left"),
+        right: arm_sensors(d, "right"),
+        ..Sensors::default()
+    };
+    for (k, v) in d.iter() {
+        let Ok(key) = k.extract::<String>() else { continue };
+        if TYPED_SENSORS.contains(&key.as_str()) {
+            continue;
+        }
+        let val = match to_json(&v) {
+            Value::Null => SensorValue::Missing,
+            Value::Bool(b) => SensorValue::Flag(b),
+            Value::Number(n) => n.as_f64().map_or(SensorValue::Missing, SensorValue::Number),
+            Value::String(t) => SensorValue::Text(t),
+            other @ (Value::Array(_) | Value::Object(_)) => SensorValue::Text(other.to_string()),
+        };
+        s.extra.insert(key, val);
+    }
+    s
+}
+
+/// The caption (None / non-text = empty).
+pub(crate) fn stage(obj: &Bound<'_, PyAny>) -> Stage {
+    Stage::new(obj.extract::<String>().unwrap_or_default())
+}
+
+fn json_object(obj: &Bound<'_, PyAny>) -> Map<String, Value> {
+    match to_json(obj) {
+        Value::Object(m) => m,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => Map::new(),
+    }
+}
+
+/// The routine's verdict dict.
+pub(crate) fn verdict(obj: &Bound<'_, PyAny>) -> Verdict {
+    let mut m = json_object(obj);
+    let arm = m
+        .remove("arm")
+        .and_then(|v| v.as_str().and_then(|s| jl_core::Arm::parse(s).ok()));
+    let reason = match m.remove("reason") {
+        Some(Value::String(s)) => Some(s),
+        Some(Value::Null) | None => None,
+        Some(other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => {
+            Some(other.to_string())
+        }
+    };
+    Verdict { arm, reason, extra: m }
+}
+
+/// The supervisor's attempt record.
+pub(crate) fn attempt(obj: &Bound<'_, PyAny>) -> Attempt {
+    let mut m = json_object(obj);
+    let n = m
+        .remove("n")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    let reason = match m.remove("reason") {
+        Some(Value::String(s)) => s,
+        Some(Value::Null) | None => String::new(),
+        Some(other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_))) => other.to_string(),
+    };
+    // the supervisor reports skipped branches as a `*_fired` list of {"id": ...} records
+    let skipped_branches = m
+        .iter()
+        .filter(|(k, _)| k.ends_with("_fired"))
+        .filter_map(|(_, v)| v.as_array())
+        .flatten()
+        .filter_map(|w| w.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    Attempt {
+        n,
+        reason,
+        skipped_branches,
+        extra: m,
+    }
+}
+
+/// The supervisor's history rows.
+pub(crate) fn history(obj: &Bound<'_, PyAny>) -> Vec<AttemptRecord> {
+    let Value::Array(rows) = to_json(obj) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .map(|r| AttemptRecord {
+            attempt: r
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0),
+            ok: r.get("result").and_then(Value::as_str) == Some("ok"),
+            reason: r.get("reason").and_then(Value::as_str).unwrap_or("").to_owned(),
+            next: r
+                .get("jev_next")
+                .and_then(Value::as_str)
+                .and_then(|s| Action::parse(s).ok()),
+        })
+        .collect()
+}
+
+/// One of the routine's notes.
+pub(crate) fn note(obj: &Bound<'_, PyAny>) -> Note {
+    let mut fields = json_object(obj);
+    let event = match fields.remove("event") {
+        Some(Value::String(s)) => s,
+        Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) | None => {
+            String::new()
+        }
+    };
+    Note { event, fields }
+}
+
+fn prob_or_none(py: Python<'_>, p: Option<Prob>) -> PyResult<Bound<'_, PyAny>> {
+    match p {
+        Some(p) => Ok(p.get().into_pyobject(py)?.into_any()),
+        None => Ok(py.None().into_bound(py)),
+    }
+}
+
+/// `{"probs": {CONTINUE, PAUSE, ABORT_STAGE}, "hand": p, "confident": bool}` (the supervisor's monitor answer).
+pub(crate) fn monitor_dict<'py>(py: Python<'py>, a: &MonitorAnswer) -> PyResult<Bound<'py, PyDict>> {
+    let probs = PyDict::new(py);
+    for c in MonitorChoice::ALL {
+        probs.set_item(c.as_str(), a.probs.of(c).get())?;
+    }
+    let d = PyDict::new(py);
+    d.set_item("probs", probs)?;
+    d.set_item("hand", prob_or_none(py, a.hand)?)?;
+    d.set_item("confident", a.confident)?;
+    Ok(d)
+}
+
+/// `{"hand": p, "confident": bool}`.
+pub(crate) fn hold_dict<'py>(py: Python<'py>, a: &HoldAnswer) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("hand", prob_or_none(py, a.hand)?)?;
+    d.set_item("confident", a.confident)?;
+    Ok(d)
+}
+
+/// `{"go_on", "p", "confident", "rule"[, "run"]}`.
+pub(crate) fn accept_dict<'py>(
+    py: Python<'py>,
+    a: AcceptAnswer<PyRoutine>,
+    bridge: Option<&Py<PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("go_on", a.go_on)?;
+    d.set_item("p", prob_or_none(py, a.p)?)?;
+    d.set_item("confident", a.confidence.is_confident())?;
+    d.set_item("rule", a.rule.as_str())?;
+    if let Some(run) = a.run {
+        d.set_item(
+            "run",
+            Bound::new(py, PyRecovery::new(run, "accept", bridge.map(|b| b.clone_ref(py))))?,
+        )?;
+    }
+    Ok(d)
+}
+
+/// `{"action", "reflex", "confident"[, "p", "run", "pre", "skip_back_off"]}` (the supervisor's decision dict).
+pub(crate) fn decision_dict<'py>(
+    py: Python<'py>,
+    dec: Decision<PyRoutine>,
+    bridge: Option<&Py<PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let action = dec.action();
+    let (step, reflex, confidence, p) = dec.into_parts();
+    let d = PyDict::new(py);
+    d.set_item("action", action.as_str())?;
+    d.set_item("reflex", reflex.as_str())?;
+    d.set_item("confident", confidence.is_confident())?;
+    if let Some(p) = p {
+        d.set_item("p", p.get())?;
+    }
+    match step {
+        Step::Retry {
+            kind: _,
+            pre,
+            run,
+            keep_pose,
+        } => {
+            if let Some(run) = run {
+                d.set_item(
+                    "run",
+                    Bound::new(py, PyRecovery::new(run, "run", bridge.map(|b| b.clone_ref(py))))?,
+                )?;
+            }
+            if let Some(pre) = pre {
+                d.set_item(
+                    "pre",
+                    Bound::new(py, PyRecovery::new(pre, "pre", bridge.map(|b| b.clone_ref(py))))?,
+                )?;
+            }
+            if keep_pose {
+                d.set_item("skip_back_off", true)?;
+            }
+        }
+        Step::WaitClear | Step::GiveUp => {}
+    }
+    Ok(d)
+}

@@ -1,0 +1,95 @@
+[workspace]
+resolver = "3"
+members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a", "jl-py"]
+default-members = ["jl-core", "jl-skills", "jl-r1", "jl-tasks/p4a"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "LicenseRef-Exowatt-Proprietary"
+repository = "https://github.com/Exowatt-Labs/jane-lib"
+readme = "README.md"
+keywords = ["robotics", "decision", "library"]
+categories = ["science::robotics"]
+authors = ["Exowatt Labs"]
+publish = false
+
+[workspace.dependencies]
+jl-core = { path = "jl-core" }
+jl-skills = { path = "jl-skills" }
+jl-r1 = { path = "jl-r1" }
+jl-task-p4a = { path = "jl-tasks/p4a" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
+nalgebra = { version = "0.35", default-features = false, features = ["std"] }
+candle-core = { version = "0.11", default-features = false }
+candle-nn = { version = "0.11", default-features = false }
+safetensors = "0.8"
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+numpy = "0.30"
+
+# Clippy at maximum (jl brief, "Quality, in place of the proofs"). Every crate inherits this table with
+# `[lints] workspace = true`. Every `allow` below or in the code carries its reason.
+[workspace.lints.rust]
+unsafe_code = "deny"            # and `#![forbid(unsafe_code)]` in every crate root except jl-py
+missing_debug_implementations = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+unused_qualifications = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+# restriction lints named by the brief
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+float_cmp = "deny"
+as_conversions = "deny"
+# more restriction lints that keep the decision code total and exhaustive
+wildcard_enum_match_arm = "deny"      # no `_` arm on any enum: the failure taxonomy stays exhaustive
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+exit = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+string_slice = "deny"
+get_unwrap = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
+lossy_float_literal = "deny"
+float_cmp_const = "deny"
+mem_forget = "deny"
+rc_mutex = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+# Allowed, with the reason:
+# - multiple_crate_versions: candle / pyo3 pull transitive duplicates (e.g. two `syn` or `rand` majors) that this
+#   workspace cannot unify; it is a property of the dependency graph, not of our code.
+multiple_crate_versions = "allow"
+# - redundant_pub_crate (nursery) contradicts rustc's `unreachable_pub`, which we deny: items of private modules are
+#   `pub(crate)`, the stricter visibility.
+redundant_pub_crate = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = false
+panic = "unwind"        # a Rust panic inside a hook becomes a Python exception (crystal treats it as "no answer")
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3           # candle / gemm: debug builds of the CNN are unusably slow

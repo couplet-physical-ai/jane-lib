@@ -1,0 +1,20 @@
+[package]
+name = "jl-skills"
+description = "Task-agnostic skills of the bench library: failure taxonomy adapters, recovery strategies, geometry and learned checkers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jl-core = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

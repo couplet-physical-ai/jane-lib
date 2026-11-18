@@ -1,0 +1,28 @@
+[package]
+name = "jl-py"
+description = "PyO3 abi3 shim: the bench library's hooks for the robot supervisor, zero-copy frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "jane_lib"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jl-core = { workspace = true }
+jl-r1 = { workspace = true }
+jl-skills = { workspace = true }
+serde_json = { workspace = true }
+pyo3 = { workspace = true, features = ["extension-module"] }
+numpy = { workspace = true }
+
+[lints]
+workspace = true
