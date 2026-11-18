@@ -58,9 +58,9 @@ whose `make(sup)` calls `jane_lib.make(...)`. Operations (devbox caps, bench box
 
 Only end-to-end tests, no unit-test sprawl:
 
-1. **Decision replay** (`tests/replay.py`): every recorded decision point of the train-split shift logs is put to
+1. **Decision replay** (`ops/tests/replay.py`): every recorded decision point of the train-split shift logs is put to
    the Python round-1 library and to the Rust port; the answers (monitor, hold, accept, decide, default_decide) must
    agree. How to run: `ops/README.md`, "Decision replay".
-2. **One live P4a run through the shim** (`tests/live_p4a.sh`): one P4a procedure on a bench box with the Rust
+2. **One live P4a run through the shim** (`ops/tests/live_p4a.sh`): one P4a procedure on a bench box with the Rust
    library loaded through `jane_lib`; it must complete and report the library's version. How to run:
    `ops/README.md`, "Live run".

@@ -4,6 +4,8 @@
 //! entry point the Python shim calls. The faithful port of the round-1 library lives in `jl-r1`.
 #![forbid(unsafe_code)]
 
+pub mod checker;
+
 use std::path::Path;
 
 pub use jl_core;

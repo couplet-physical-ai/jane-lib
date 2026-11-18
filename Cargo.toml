@@ -28,6 +28,8 @@ nalgebra = { version = "0.35", default-features = false, features = ["std"] }
 candle-core = { version = "0.11", default-features = false }
 candle-nn = { version = "0.11", default-features = false }
 safetensors = "0.8"
+rayon = "1"
+num-traits = { version = "0.2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 numpy = "0.30"
 
