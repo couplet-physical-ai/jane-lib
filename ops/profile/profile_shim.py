@@ -130,9 +130,9 @@ def run(d: Path, rs_pkg: Path, py_pkg: Path, out: Path, checker_only: bool, hook
 
     report = {"frames": meta, "build_info": dict(jane_lib.build_info())}
     if hooks is None or hooks & {"monitor", "hold"}:   # the forward pass alone, on the same frames
-        from jl_generic.checker import HandChecker as PyChecker
+        from jl_generic.checker import HandChecker as PyChecker, resolve_device
 
-        rc, pc = jane_lib.HandChecker(str(rs_pkg / "models")), PyChecker(py_pkg / "models")
+        rc, pc = jane_lib.HandChecker(str(rs_pkg / "models")), PyChecker(py_pkg / "models", device=resolve_device())
         fw = {"rs": [], "py": []}
         for i in range(min(meta["n"], 60)):
             f = raw[i, 0]
@@ -154,7 +154,7 @@ def run(d: Path, rs_pkg: Path, py_pkg: Path, out: Path, checker_only: bool, hook
             if build == "rs":
                 lib = jane_lib.make_generic(sup, rep, str(rs_pkg / "models"))
             else:
-                lib = Generic(sup, rep.call, py_pkg / "models", modules(), device="cpu")
+                lib = Generic(sup, rep.call, py_pkg / "models", modules())
             for c in s["calls"]:
                 if hooks is not None and c["hook"] not in hooks:
                     continue

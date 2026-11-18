@@ -225,9 +225,10 @@ build counts all of it itself.
 - Model: the torchvision ResNet-18 ImageNet weights (frozen, converted once to safetensors) and the round-1 logistic
   head trained on the training pool's hand labels (`hand.json`: 512 weights, intercept, band). Input: the top frame,
   short side 224, ImageNet normalisation, no crop.
-- Rust runs it from safetensors directly (jl-skills `checker`); Python runs it in torch. Both run on the CPU (the
-  Python build takes the device as a parameter, `cpu` by default, and records it in its version, `generic-py-2+cpu`),
-  so the two builds differ in language only. A parity test runs both on the same frames.
+- Rust runs it from safetensors directly (jl-skills `checker`, on the GPU through jl-gpu when one is usable); Python
+  runs it in torch. Both choose the device the same way (`JL_CHECKER_DEVICE`: `auto` = the GPU when usable, else the
+  CPU; `cpu`; `gpu`), so on one machine the two builds differ in language only, and both record it in their version
+  (`generic-rs-2+gpu`, `generic-py-2+gpu`). A parity test runs both on the same frames.
 - A checker that cannot answer (a malformed frame, a model error, a value that is not finite) gives no answer, never a
   clear one, and the error is counted.
 - **Scene-relative gate.** A head trained on one bench can read a new bench's background as "hand". The checker

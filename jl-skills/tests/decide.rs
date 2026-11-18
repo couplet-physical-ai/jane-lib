@@ -467,6 +467,9 @@ fn monitor_and_hold_on_frame_sequences() -> Result<(), String> {
     let is_hand = |h: &Option<f64>| h.is_some_and(|p| p >= HAND_GATE);
     // a hand that stays in view at a modest raw 0.8, through monitor ticks and then a long hold: always a hand
     let mut lib = hand_lib(vec![Some(0.8)])?;
+    if <Lib as Library<BridgeOnly>>::version(&lib) != "generic-rs-2+cpu" {
+        return Err("the version names the checker's device".to_owned());
+    }
     let mut seq = vec![true; n];
     seq.extend(vec![false; n]);
     let got = ticks(&mut lib, &seq, true)?;

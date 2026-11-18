@@ -43,6 +43,14 @@ impl HandModel for checker::HandChecker {
     fn band(&self) -> jl_core::Band {
         Self::band(self)
     }
+
+    fn device(&self) -> &'static str {
+        if Self::device(self).starts_with("gpu") {
+            "gpu"
+        } else {
+            "cpu"
+        }
+    }
 }
 
 /// The hand checker of a package's `models/` directory (`resnet18.safetensors` and `hand.json`).

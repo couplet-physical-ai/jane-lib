@@ -25,7 +25,7 @@ use crate::ladder::{Facts, HAND_RECENT_TICKS, Plan, Strategy};
 use crate::recover::{Shared, TOP_CAMERA, lock, recovery, recovery_strategy};
 use crate::tasks::TaskModule;
 
-/// The library's version string.
+/// The library's version string (the checker's device is appended: `generic-rs-2+gpu`).
 pub const VERSION: &str = "generic-rs-2";
 /// An attempt shorter than this made no motion.
 pub const INSTANT: Seconds = Seconds::new(0.5);
@@ -49,6 +49,10 @@ pub trait HandModel: Send {
     fn p_hand(&mut self, frame: &Frame<'_>) -> Result<Prob, CheckerError>;
     /// The band inside which an answer is not confident.
     fn band(&self) -> Band;
+    /// Where it runs, for the library's version (`cpu` or `gpu`).
+    fn device(&self) -> &'static str {
+        "cpu"
+    }
 }
 
 /// The bench-relative gate: the running minimum `b` of the raw probability over the last [`GATE_WINDOW`] ticks it
@@ -106,6 +110,7 @@ impl Gate {
 
 /// The generic library for one procedure run.
 pub struct Generic<H: HandModel> {
+    version: String,
     shared: Arc<Mutex<Shared>>,
     task: Option<Arc<dyn TaskModule>>,
     hand: H,
@@ -127,6 +132,7 @@ impl<H: HandModel> Generic<H> {
     #[must_use]
     pub fn new(task: Option<Arc<dyn TaskModule>>, hand: H) -> Self {
         Self {
+            version: format!("{VERSION}+{}", hand.device()),
             shared: Arc::new(Mutex::new(Shared::default())),
             task,
             hand,
@@ -257,7 +263,7 @@ fn decision_of<R: Routine>(
 
 impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
     fn version(&self) -> &str {
-        VERSION
+        &self.version
     }
 
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {

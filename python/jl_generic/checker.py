@@ -2,8 +2,9 @@
 
 Network: the frozen ImageNet ResNet-18 (512 features, `models/resnet18.safetensors`) and a logistic head
 (`models/hand.json`: coef, intercept, band, side). Input: RGB, bilinear resize to short side `side`, ImageNet
-normalisation, no crop. Runs on the CPU unless asked otherwise (as the Rust build does); the device is recorded in the
-library's version.
+normalisation, no crop. The device is chosen as the Rust build chooses it (`JL_CHECKER_DEVICE`: `auto`, the default,
+is the GPU when one is usable, else the CPU; `cpu`; `gpu`, or fail to load), so both builds run the backbone on the same
+device; the device is recorded in the library's version.
 
 The gate keeps the running minimum `b` of the raw probability over the last WINDOW ticks it learned from (capped at
 B_MAX, once MIN_TICKS ticks are in), and answers `(p - b) / (1 - b)`: a constant bias of an unfamiliar bench is
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 from collections import deque
 from pathlib import Path
@@ -37,6 +39,20 @@ class CheckerError(Exception):
     def __init__(self, kind: str, text: str):
         super().__init__(text)
         self.kind = kind
+
+
+def resolve_device(choice: str | None = None) -> str:
+    """The torch device of the backbone for `choice` (default: `JL_CHECKER_DEVICE`, else `auto`)."""
+    choice = (choice or os.environ.get("JL_CHECKER_DEVICE") or "auto").lower()
+    if choice == "cpu":
+        return "cpu"
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if choice == "gpu":
+        raise CheckerError("checker", "JL_CHECKER_DEVICE=gpu and no usable GPU")
+    return "cpu"
 
 
 class Gate:
@@ -77,6 +93,7 @@ def read_safetensors(path: Path) -> dict:
 
 class HandChecker:
     def __init__(self, models: Path, threads: int = 2, device: str = "cpu"):
+        """`device`: a torch device (see `resolve_device`)."""
         import torch
         import torchvision
 

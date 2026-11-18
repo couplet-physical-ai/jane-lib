@@ -14,7 +14,7 @@ import logging
 import math
 from pathlib import Path
 
-from .checker import HAND_GATE, CheckerError, Gate, HandChecker
+from .checker import HAND_GATE, CheckerError, Gate, HandChecker, resolve_device
 from .failures import classify
 from .ladder import HAND_RECENT_TICKS, MAX_RUN_DECISIONS, Facts, Family, Memory, budget, plan
 from .recover import TOP_CAMERA, AskError, Ctx, arm_name, ask, run_for
@@ -32,8 +32,9 @@ ERROR_KINDS = ("checker", "non_finite", "panic", "bridge", "wire", "unexpected_r
 
 
 class Generic(_Base):
-    def __init__(self, sup, call, models: Path, modules=(), checker=None, device: str = "cpu"):
-        """`modules`: the task modules of the build (the one whose task is the run's is used)."""
+    def __init__(self, sup, call, models: Path, modules=(), checker=None, device: str | None = None):
+        """`modules`: the task modules of the build (the one whose task is the run's is used); `device`: the checker's
+        device choice (`auto`, `cpu`, `gpu`; default `JL_CHECKER_DEVICE`, else `auto`), as the Rust build's."""
         self.sup = sup
         self.call = call
         self.models = Path(models)
@@ -47,8 +48,15 @@ class Generic(_Base):
         self.desc: dict | None = None
         self.gate = Gate()
         self._checker = checker
-        self.device = str(getattr(checker, "dev", device))
-        self.version = f"{VERSION}+{self.device}"
+        if checker is not None:
+            self.device = str(checker.dev)
+        else:
+            try:
+                self.device = resolve_device(device)
+            except Exception as e:  # noqa: BLE001 - no torch, or no GPU when one is required: the checker will not load
+                log.warning("hand checker device: %s", e)
+                self.device = "cpu"
+        self.version = f"{VERSION}+{'gpu' if self.device.startswith('cuda') else 'cpu'}"
         self.errors: dict = {}
         self.n_default = 0
 
@@ -74,6 +82,10 @@ class Generic(_Base):
             p = self.checker().raw(top)
         except CheckerError as e:
             self.count(e.kind)
+            return None
+        except Exception as e:  # noqa: BLE001 - the checker does not load (files, torch): no answer, counted
+            log.warning("hand checker: %r", e)
+            self.count("checker")
             return None
         if not math.isfinite(p) or not 0.0 <= p <= 1.0:
             self.count("non_finite")
