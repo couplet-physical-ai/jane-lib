@@ -1,6 +1,6 @@
 """The hand checker's answers of the recorded training shifts (P4a), replayed through the hand gate of both builds.
 
-    python make_hand_replay.py --glob 'TRAIN_DAYS/P4a-*' > ../jl-skills/tests/data/hand-replay.json
+    python make_hand_replay.py --glob 'TRAIN_DAYS/P4a-*' > ../jl-skills/tests/fixtures/hand-replay.json
 
 TRAIN_DAYS: the training days' shared shift directories (a glob), nothing else.
 

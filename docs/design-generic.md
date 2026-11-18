@@ -250,7 +250,7 @@ build counts all of it itself.
   - Not an error path: a reading that fails (no top frame, a checker error, a value that is not finite) is no answer,
     and a checker failure is counted. The two are separate in the code (`HandReading::{Sure, Unsure}` in Rust,
     `HandReading(hand, sure)` in Python).
-- **On the training logs** (`python/make_hand_replay.py` → `jl-skills/tests/data/hand-replay.json`; checked by
+- **On the training logs** (`python/make_hand_replay.py` → `jl-skills/tests/fixtures/hand-replay.json`; checked by
   `tests/hand_replay.rs` and `python/tests`: both builds' answers equal tick for tick):
   - 418 shifts, 40 of them with a person's hand.
   - Hold ticks that keep the arm waiting:

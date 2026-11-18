@@ -51,21 +51,42 @@ either hook. See [`docs/design-generic.md`](docs/design-generic.md), section 8.
 ## Build
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings      # the lint gate
+cargo clippy --workspace --all-targets -- -D warnings      # the lint gate (clippy at max: the workspace [lints])
 cargo build -p jl-py --release                              # native extension (target/release/libjane_lib.so)
-cargo zigbuild --target x86_64-unknown-linux-gnu.2.17 -p jl-py --release   # the shipped x86_64 abi3 extension
+ops/build-ext.sh dist/x86_64                                # the shipped x86_64 abi3 extension, stamped (ops/README.md)
 ```
 
-The extension is installed as `library/jane_lib.abi3.so` inside a library package next to a tiny `library/rK.py`
-whose `make(sup)` calls `jane_lib.make(...)`. Operations (devbox caps, bench boxes, CI on a box): `ops/README.md`.
+CI runs all of it on Roadrunner (`.woodpecker/ci.yaml` → `ops/ci.sh`); check builds with `gh rr status`.
+
+## Packages: loader name and version
+
+A library package is `{library/rK.py, library/jane_lib.abi3.so, models/*}`; the supervisor loads
+`<package>.library.rK` and calls its `make(sup)`. The two names say different things:
+
+- the **loader name** `rK.py` is the package's round: K counts the nights that produced it (a base package is
+  round 1), whatever library family it carries; the night's library history and the supervisor's
+  `crystal.library` read it;
+- the **version** (`Library.version`, in every shift's results) names the build that answered: `r1-rs` (the
+  faithful port of round 1, `jl-r1`, packaged by `jl-r1/package/assemble.py`) or `generic-rs-N` (the generic
+  library, `jl-skills`, revision N, with the checker's device appended, e.g. `generic-rs-2+gpu`).
+
+So a round-1 package of the generic library loads as `library.r1` and reports `generic-rs-2`: both are right.
+`jane_lib.build_info()` (and `library/jane_lib.build.json` in an r1-rs package) says which commit and toolchain
+built the extension.
+
+Crates the night's code gate treats as lab code (not edited by the night; the only ones where `unsafe` may appear):
+`jl-py` (`jl-py/`) and `jl-gpu` (`jl-gpu/`).
 
 ## End-to-end tests
 
-Only end-to-end tests, no unit-test sprawl:
-
-1. **Decision replay** (`ops/tests/replay.py`): every recorded decision point of the train-split shift logs is put to
-   the Python round-1 library and to the Rust port; the answers (monitor, hold, accept, decide, default_decide) must
-   agree. How to run: `ops/README.md`, "Decision replay".
-2. **One live P4a run through the shim** (`ops/tests/live_p4a.sh`): one P4a procedure on a bench box with the Rust
-   library loaded through `jane_lib`; it must complete and report the library's version. How to run:
-   `ops/README.md`, "Live run".
+1. **Decision replay** (`ops/tests/replay.py`): the recorded decision points of train-split shift logs are put to
+   the Python round-1 library and to the Rust port; the answers (monitor, hold, accept, decide, the task gate,
+   default_decide) must agree. In CI on a committed fixture (11 train cells, 288 points, the Python answers
+   recorded); live against the Python library on every train day. How to run: `ops/README.md`.
+2. **Live P4a runs through the shim**: P4a cells on a bench box with the r1-rs package and the Python r1 beside it
+   (paired: the same cells, interleaved on the same boxes), through the robot's own lanes; every cell must be valid
+   and report the library's version, its failure counts and the checker's device. These runs are driven by the
+   controller repository's paired-library runner (its `stage/libeval.py`), which owns the boxes and the cells; this
+   repository provides the packages (`jl-r1/package/assemble.py`).
+3. **The shim and the generic library** (`ops/tests/test_shim.py`, `python/tests`): hook answers, failure
+   counting, the checker, recovery code; the generic library's Python and compiled builds on scripted cases.

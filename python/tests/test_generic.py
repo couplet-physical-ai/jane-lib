@@ -97,7 +97,7 @@ def test_hand_gate_on_the_training_shifts():
     import json
 
     from make_hand_replay import answers, counts
-    fx = json.loads((Path(__file__).resolve().parents[2] / "jl-skills/tests/data/hand-replay.json").read_text())
+    fx = json.loads((Path(__file__).resolve().parents[2] / "jl-skills/tests/fixtures/hand-replay.json").read_text())
     got = [answers(s) for s in fx["shifts"]]
     assert got == fx["answers"]
     c = counts(fx["shifts"], got)

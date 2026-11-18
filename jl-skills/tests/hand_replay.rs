@@ -1,4 +1,4 @@
-//! The hand gate on the recorded training shifts (`tests/data/hand-replay.json`, written by
+//! The hand gate on the recorded training shifts (`tests/fixtures/hand-replay.json`, written by
 //! `python/make_hand_replay.py`): every monitor and hold answer of this build equals the Python build's (to 1e-9), and
 //! the hold ticks that keep the arm waiting (an answer at or above the supervisor's clear gate) match its counts:
 //! with a hand present the round-1 rule's 15, and none after the hand left or on shifts without a hand.
@@ -39,7 +39,7 @@ fn bump(c: &mut BTreeMap<String, [u32; 2]>, key: &str, waits: bool) {
 
 #[test]
 fn hold_and_monitor_answers_on_the_training_shifts() -> Result<(), String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hand-replay.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hand-replay.json");
     let fx: Fixture =
         serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let px = [0_u8; 3];

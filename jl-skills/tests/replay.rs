@@ -40,7 +40,7 @@ struct Expect {
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
-        .join("data")
+        .join("fixtures")
         .join(name)
 }
 

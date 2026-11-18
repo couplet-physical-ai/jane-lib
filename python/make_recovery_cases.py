@@ -1,6 +1,6 @@
 """Scripted decision cases through the Python build, for the Rust build to match (jl-skills/tests/decide.rs).
 
-    python make_recovery_cases.py > ../jl-skills/tests/data/recovery-cases.json
+    python make_recovery_cases.py > ../jl-skills/tests/fixtures/recovery-cases.json
 
 Each case is a routine (its description, the items its looks see, the requests it fails or answers with another
 kind) and a list of failed attempts (a step index changes the routine's current step). For each attempt the Python

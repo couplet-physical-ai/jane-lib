@@ -47,7 +47,7 @@ fn close(a: f64, b: f64, tol: f64, what: &str) -> Result<(), String> {
 
 #[test]
 fn geometry_matches_the_python_build() -> Result<(), String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/geometry-cases.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geometry-cases.json");
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let cases: Vec<Case> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let z0 = 0.02;

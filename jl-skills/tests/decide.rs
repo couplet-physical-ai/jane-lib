@@ -8,7 +8,7 @@
 //! - monitor and hold on frame sequences: a hand that stays, a hand at the start, an unfamiliar bench, a checker that
 //!   fails;
 //! - the decisions, requests and recovery reports agree with the Python build's on scripted cases
-//!   (`tests/data/recovery-cases.json`, written by `python/make_recovery_cases.py`).
+//!   (`tests/fixtures/recovery-cases.json`, written by `python/make_recovery_cases.py`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -234,7 +234,9 @@ fn decide_and_run(
 fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
     let mut report = String::new();
     for (fixture, text) in [("replay-orders.jsonl", SPHERE_DESC), ("box-texts.jsonl", BOX_DESC)] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(fixture);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture);
         let lines = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let script = Script::new(desc(text)?);
         let (mut t_decide, mut t_recover, mut errors, mut n_run) = (Vec::new(), Vec::new(), 0_u32, 0_u32);
@@ -570,7 +572,7 @@ struct Cases {
 
 #[test]
 fn decisions_and_recovery_reports_match_the_python_build() -> Result<(), String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/recovery-cases.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-cases.json");
     let all: Cases =
         serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let points = Arc::new(all.points);
