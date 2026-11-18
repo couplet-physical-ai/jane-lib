@@ -6,6 +6,7 @@ Python and the compiled builds give the same answers on the same points.
 """
 from __future__ import annotations
 
+import base64
 import math
 from dataclasses import dataclass
 
@@ -13,6 +14,7 @@ import numpy as np
 
 PLANE_TOL = 0.003      # m: inlier distance of the plane fit
 PLANE_ROUNDS = 64      # three-point hypotheses
+PLANE_SAMPLE_PTS = 2000  # a hypothesis is counted on every k-th point; the best one's inliers come from all points
 SPHERE_CELL = 0.004    # m: grid cell of the blob split above the support
 SPHERE_MIN_PTS = 20
 SPHERE_RMS = 0.0015    # m
@@ -49,15 +51,48 @@ class Sphere:
     rms: float
 
 
-def _plane_from(a, b, c):
-    n = np.cross(b - a, c - a)
-    k = float(np.linalg.norm(n))
+def _dot(a, b) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _plane_from(p1, p2, p3):
+    p1, p2, p3 = (tuple(float(v) for v in p) for p in (p1, p2, p3))
+    u = (p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+    v = (p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2])
+    c = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    k = math.sqrt(_dot(c, c))
     if k < 1e-12:
         return None
-    n = n / k
-    if n[2] < 0:
-        n = -n
-    return n, -float(n @ a)
+    sign = -1.0 if c[2] < 0.0 else 1.0
+    n = (sign * c[0] / k, sign * c[1] / k, sign * c[2] / k)
+    return n, -_dot(n, p1)
+
+
+def _height(P: np.ndarray, plane: Plane) -> np.ndarray:
+    """Signed height of every point above a plane, in the same order of operations as the compiled build."""
+    n = plane.normal
+    return P[:, 0] * n[0] + P[:, 1] * n[1] + P[:, 2] * n[2] + plane.d
+
+
+def _off_plane(P: np.ndarray, n, d: float) -> np.ndarray:
+    """|n . p + d| per point, in the same order of operations as the compiled build."""
+    return np.abs(P[:, 0] * n[0] + P[:, 1] * n[1] + P[:, 2] * n[2] + d)
+
+
+def unpack_points(v) -> np.ndarray:
+    """A point cloud from the wire: a list of [x, y, z], or packed {"f32le": base64 over little-endian float32 x, y, z}.
+    A malformed pack raises ValueError (never an empty cloud)."""
+    if isinstance(v, dict):
+        if set(v) != {"f32le"}:
+            raise ValueError(f"packed points: unexpected keys {sorted(v)}")
+        raw = base64.b64decode(v["f32le"], validate=True)
+        if len(raw) % 12:
+            raise ValueError(f"packed points: {len(raw)} bytes is not a whole number of points")
+        a = np.frombuffer(raw, "<f4").astype(float).reshape(-1, 3)
+        if not np.isfinite(a).all():
+            raise ValueError("packed points: a coordinate is not finite")
+        return a
+    return np.asarray(v or [], float).reshape(-1, 3)
 
 
 def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
@@ -70,17 +105,18 @@ def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
     rng = Lcg()
     cos_max = math.cos(math.radians(max_tilt_deg))
     best, best_n = None, 0
+    S = P[::max(1, -(-n_pts // PLANE_SAMPLE_PTS))]
     for _ in range(PLANE_ROUNDS):
         i, j, k = rng.below(n_pts), rng.below(n_pts), rng.below(n_pts)
         h = _plane_from(P[i], P[j], P[k])
         if h is None or h[0][2] < cos_max:
             continue
-        cnt = int(np.count_nonzero(np.abs(P @ h[0] + h[1]) < PLANE_TOL))
+        cnt = int(np.count_nonzero(_off_plane(S, h[0], h[1]) < PLANE_TOL))
         if cnt > best_n:
             best, best_n = h, cnt
     if best is None:
         return None
-    inl = P[np.abs(P @ best[0] + best[1]) < PLANE_TOL]
+    inl = P[_off_plane(P, best[0], best[1]) < PLANE_TOL]
     A = np.hstack([inl[:, :2], np.ones((len(inl), 1))])
     try:
         a, b, c = np.linalg.solve(A.T @ A, A.T @ inl[:, 2])
@@ -152,7 +188,7 @@ def find_spheres(pts: np.ndarray, plane: Plane | None, rmin: float, rmax: float,
     ``exclude``: squares ((x, y), half) whose points are ignored. Best (most points) first."""
     P = np.asarray(pts, float).reshape(-1, 3)
     if plane is not None and len(P):
-        h = P @ np.asarray(plane.normal) + plane.d
+        h = _height(P, plane)
         P = P[(h > 0.003) & (h < 0.05)]
     for (ex, ey), eh in exclude or ():
         P = P[~((np.abs(P[:, 0] - ex) < eh) & (np.abs(P[:, 1] - ey) < eh))]
@@ -195,7 +231,7 @@ def free_spots(pts: np.ndarray, plane: Plane | None, center_xy, half_xy, footpri
         ix = np.floor((P[:, 0] - (cx - hx)) / SPOT_CELL).astype(np.int64)
         iy = np.floor((P[:, 1] - (cy - hy)) / SPOT_CELL).astype(np.int64)
         ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
-        h = (P @ np.asarray(plane.normal) + plane.d) if plane is not None else np.zeros(len(P))
+        h = _height(P, plane) if plane is not None else np.zeros(len(P))
         seen[ix[ok], iy[ok]] = True
         bad = ok & (np.abs(h) > SPOT_HEIGHT)
         occ[ix[bad], iy[bad]] = True

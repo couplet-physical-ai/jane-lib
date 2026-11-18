@@ -5,7 +5,8 @@ answer is the routine's own (its perception, its item matcher, its planner, its 
 routine's API names appear.
 
 Wire format (jl-core `RoutineRequest` / `RoutineReply`): a request is {"op": <snake_case name>, ...fields}, a reply
-{"kind": <snake_case name>, ...fields}; a routine error comes back as {"kind": "error", "reason": text}.
+{"kind": <snake_case name>, ...fields}; a routine error comes back as {"kind": "error", "reason": text}. A point
+cloud is packed: {"f32le": base64 over little-endian float32 x, y, z}.
 `handle(sup, text) -> text` is the compiled library's entry; `call(sup, obj) -> obj` is the same without JSON.
 
 Two routine families are served:
@@ -14,6 +15,7 @@ Two routine families are served:
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import math
@@ -187,7 +189,14 @@ def points(sup, st, a) -> dict:
         & (pts[:, 2] > z - float(a["below"])) & (pts[:, 2] < z + float(a["above"]))
     sel = pts[m]
     k = max(1, math.ceil(len(sel) / max(1, int(a["max_points"]))))
-    return {"kind": "points", "points": np.round(sel[::k], 5).tolist()}
+    return {"kind": "points", "points": pack_points(sel[::k])}
+
+
+def pack_points(pts) -> dict:
+    """A point cloud in the wire's packed form: base64 over little-endian float32 x, y, z (non-finite points dropped)."""
+    a = np.asarray(pts, float).reshape(-1, 3)
+    a = a[np.isfinite(a).all(axis=1)]
+    return {"f32le": base64.b64encode(np.ascontiguousarray(a, "<f4").tobytes()).decode("ascii")}
 
 
 def look(sup, st, a) -> dict:
