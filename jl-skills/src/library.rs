@@ -1,7 +1,9 @@
 //! The generic bench library: the five hooks the supervisor calls, for any pick-and-place routine.
 //!
-//! monitor / hold: a hand model on the top frame, through a bench-relative gate ([`Gate`]); a sure answer or none (an
-//! unsure hand would hold the arm like a sure one when no slower layer is asked). A checker that cannot answer (an
+//! monitor / hold: a hand model on the top frame, through a bench-relative gate ([`Gate`]). monitor answers sure or
+//! not at all (an unsure hand would pause the arm like a sure one when no slower layer is asked); hold, which starts
+//! only after a sure hand, answers an unsure hand as it reads, not confident (the arm keeps waiting while the hand
+//! leaves). A checker that cannot answer (an
 //! error, a value that is not finite) gives no answer, never a clear one, and is counted; no top frame is no answer. accept: the task module's
 //! inline-check rules, if any. decide: the failure adapter ([`crate::failures`]) -> the ladder planner
 //! ([`crate::ladder`]) -> the recovery code ([`crate::recover`]), through the routine's bridge.
@@ -108,6 +110,15 @@ impl Gate {
     }
 }
 
+/// A gated hand probability, sure or not (a failed reading is no reading at all, never one of these).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HandReading {
+    /// Below the band (no hand) or at or above [`HAND_GATE`] (a hand).
+    Sure(Prob),
+    /// Inside the band, below [`HAND_GATE`].
+    Unsure(Prob),
+}
+
 /// The generic library for one procedure run.
 pub struct Generic<H: HandModel> {
     version: String,
@@ -167,11 +178,16 @@ impl<H: HandModel> Generic<H> {
         }
     }
 
-    /// A sure answer or none: below the band no hand, at or above [`HAND_GATE`] a hand; in between no answer.
-    fn sure_hand(&mut self, obs: &Observation<'_>, learn: bool) -> Option<Prob> {
+    /// The gated hand of the top frame, sure (below the band, or at or above [`HAND_GATE`]) or unsure (in between);
+    /// None when there is no reading (no top frame, or the checker failed: counted).
+    fn read_hand(&mut self, obs: &Observation<'_>, learn: bool) -> Option<HandReading> {
         let h = self.hand_now(obs, learn)?;
         let lo = self.hand.band().lo().get();
-        (!(lo..HAND_GATE).contains(&h.get())).then_some(h)
+        Some(if (lo..HAND_GATE).contains(&h.get()) {
+            HandReading::Unsure(h)
+        } else {
+            HandReading::Sure(h)
+        })
     }
 
     /// Counts an error the routine's answer carried, when the shim cannot see it (a reply of another kind).
@@ -266,9 +282,11 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
         &self.version
     }
 
+    /// Sure or none: an unsure hand is no answer (the supervisor keeps going, or asks its slower layer).
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {
-        let Some(h) = self.sure_hand(obs, true) else {
-            return Ok(None);
+        let h = match self.read_hand(obs, true) {
+            Some(HandReading::Sure(h)) => h,
+            Some(HandReading::Unsure(_)) | None => return Ok(None),
         };
         Ok(Some(MonitorAnswer {
             probs: MonitorProbs {
@@ -281,10 +299,19 @@ impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
         }))
     }
 
+    /// A hold starts only after a sure hand, so an unsure hand is answered as it reads, not confident: with no slower
+    /// layer the supervisor keeps waiting at its clear gate or above (the conservative side while a hand leaves),
+    /// with one it asks that layer. No reading (a checker failure) is no answer.
     fn hold(&mut self, obs: &Observation<'_>) -> HookResult<HoldAnswer> {
-        Ok(self.sure_hand(obs, false).map(|h| HoldAnswer {
-            hand: Some(h),
-            confident: true,
+        Ok(self.read_hand(obs, false).map(|r| match r {
+            HandReading::Sure(h) => HoldAnswer {
+                hand: Some(h),
+                confident: true,
+            },
+            HandReading::Unsure(h) => HoldAnswer {
+                hand: Some(h),
+                confident: false,
+            },
         }))
     }
 

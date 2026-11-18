@@ -1,8 +1,9 @@
 """The generic bench library: the five hooks the supervisor calls, for any pick-and-place routine.
 
-monitor / hold: the hand checker (checker.py) through its bench-relative gate; a sure answer or none. A checker that
-cannot answer (an error, a value that is not finite) gives no answer, never a clear one, and is counted; no top frame
-is no answer. accept: the
+monitor / hold: the hand checker (checker.py) through its bench-relative gate. monitor answers sure or not at all;
+hold, which starts only after a sure hand, answers an unsure hand as it reads, not confident. A checker that cannot
+answer (an error, a value that is not finite) gives no answer, never a clear one, and is counted; no top frame is no
+answer. accept: the
 task module's inline-check rules, if any. decide: the failure adapter (failures.py) -> the ladder planner (ladder.py) ->
 the recovery code (recover.py), through the routine bridge (bridge.py). The planner's memory and the candidate filters
 belong to the routine's current step; a new step starts fresh. Every error handled is counted by kind (`take_errors`,
@@ -13,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 from .checker import HAND_GATE, CheckerError, Gate, HandChecker, resolve_device
 from .failures import classify
@@ -27,6 +29,13 @@ except ImportError:  # offline replay
     _Base = object
 
 INSTANT_S = 0.5
+
+
+class HandReading(NamedTuple):
+    """A gated hand probability and whether it is sure (a failed reading is no reading at all, never one of these)."""
+    hand: float
+    sure: bool
+
 VERSION = "generic-py-2"
 ERROR_KINDS = ("checker", "non_finite", "panic", "bridge", "wire", "unexpected_reply", "input")
 
@@ -92,22 +101,27 @@ class Generic(_Base):
             return None
         return self.gate.apply(p, learn)
 
-    def _sure(self, frames, learn: bool) -> float | None:
-        """A sure answer or none: below the band no hand, at or above HAND_GATE a hand; in between no answer."""
+    def _read(self, frames, learn: bool) -> HandReading | None:
+        """The gated hand, sure (below the band, or at or above HAND_GATE) or unsure (in between); None when there is
+        no reading (no top frame, or the checker failed: counted)."""
         h = self._hand(frames, learn)
-        if h is None or self.checker().lo <= h < HAND_GATE:
-            return None
-        return h
-
-    def monitor(self, frames, sensors, stage):
-        h = self._sure(frames, True)
         if h is None:
             return None
+        return HandReading(h, not self.checker().lo <= h < HAND_GATE)
+
+    def monitor(self, frames, sensors, stage):
+        """Sure or none: an unsure hand is no answer (the supervisor keeps going, or asks its slower layer)."""
+        r = self._read(frames, True)
+        if r is None or not r.sure:
+            return None
+        h = r.hand
         return {"probs": {"CONTINUE": 1.0 - h, "PAUSE": h, "ABORT_STAGE": 0.0}, "hand": h, "confident": True}
 
     def hold(self, frames, sensors, stage):
-        h = self._sure(frames, False)
-        return None if h is None else {"hand": h, "confident": True}
+        """A hold starts only after a sure hand, so an unsure hand is answered as it reads, not confident: with no
+        slower layer the supervisor keeps waiting at its clear gate or above, with one it asks that layer."""
+        r = self._read(frames, False)
+        return None if r is None else {"hand": r.hand, "confident": r.sure}
 
     # ---------------------------------------------------------------- inline checks
     def accept(self, wid, reason, sensors, frames, stage):

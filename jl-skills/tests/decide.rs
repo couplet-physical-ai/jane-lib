@@ -495,6 +495,25 @@ fn monitor_and_hold_on_frame_sequences() -> Result<(), String> {
     if !tail.iter().all(|h| h.is_some_and(|p| p < 0.05)) || !got.last().is_some_and(is_hand) {
         return Err(format!("unfamiliar bench: {got:?}"));
     }
+    // an unsure hand: no answer to monitor; to hold, the hand as it reads, not confident (the arm keeps waiting)
+    let mut lib = hand_lib(vec![Some(0.5)])?;
+    if ticks(&mut lib, &[true], true)? != [None] {
+        return Err("monitor answered an unsure hand".to_owned());
+    }
+    let px = [0_u8; 3];
+    let mut frames = Frames::new();
+    frames.insert(
+        CameraId::new("top"),
+        Frame::new(1, 1, Channels::Rgb, &px).map_err(|e| e.to_string())?,
+    );
+    let obs = Observation {
+        frames,
+        ..Observation::default()
+    };
+    let held = <Lib as Library<BridgeOnly>>::hold(&mut lib, &obs).map_err(|e| e.to_string())?;
+    if held.as_ref().map(|a| (a.hand.map(jl_core::Prob::get), a.confident)) != Some((Some(0.5), false)) {
+        return Err(format!("hold on an unsure hand: {held:?}"));
+    }
     // a checker that fails (non-finite output): no answer, never a clear one, counted; no top frame: no answer
     let mut lib = hand_lib(vec![None, None, Some(0.8)])?;
     let got = ticks(&mut lib, &[true, false, true], true)?;

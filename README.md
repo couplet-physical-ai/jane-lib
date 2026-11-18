@@ -24,6 +24,11 @@ point. It answers in microseconds from typed inputs, and only the robot's own Py
 `Ok(None)` (or an `Err`, which the supervisor logs) means "no answer". Only a retry can carry recovery code; a
 give-up or a wait cannot, by construction.
 
+**generic: monitor and hold differ.** monitor answers only a sure hand (`confident: true`), or nothing. hold answers
+an unsure hand too, as `confident: false`; a hold starts only after a sure hand. With no slower layer, the supervisor
+keeps waiting while the answered hand is at or above its clear gate, 0.3. A checker that fails gives no answer to
+either hook. See [`docs/design-generic.md`](docs/design-generic.md), section 8.
+
 ## Quality rules (in place of proofs)
 
 - Clippy at maximum: `all`, `pedantic`, `nursery`, `cargo` denied, plus the restriction lints `unwrap_used`,
