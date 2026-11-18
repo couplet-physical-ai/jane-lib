@@ -5,9 +5,12 @@ use std::ffi::CString;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use jl_core::{
-    Arm, CandidateFilters, CollisionSpec, Detection, DynamicSpec, ErrorCounts, ErrorKind, GraspCandidate, IgnoreEnv,
-    Joints, Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest, RoutineResult, SphereHit,
-    SphereSearch, Station, StationId, Transform, Yaw,
+    Arm, ErrorCounts, ErrorKind, Joints, Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest,
+    RoutineResult, StationId, Transform, Yaw,
+};
+use jl_r1::{
+    CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, SphereHit, SphereSearch,
+    Station, TransferRoutine,
 };
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -254,7 +257,7 @@ impl PyRoutine {
     }
 }
 
-impl Routine for PyRoutine {
+impl TransferRoutine for PyRoutine {
     type Pose = PyObj;
     type ArmChoice = PyArmChoice;
     type HeightMap = PyObj;
@@ -641,6 +644,13 @@ impl Routine for PyRoutine {
         })
     }
 
+    fn install_filters(&mut self, filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {
+        let me = Python::attach(|py| self.clone_ref(py));
+        self.with_st(|py, _sup, st| crate::filters::install(py, &me, st, filters))
+    }
+}
+
+impl Routine for PyRoutine {
     fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
         let wire = serde_json::to_string(req).map_err(|e| {
             self.link.count(ErrorKind::Wire);
@@ -668,11 +678,6 @@ impl Routine for PyRoutine {
             return Err(RoutineError(why.to_owned()));
         }
         serde_json::from_value(value).map_err(wire_err)
-    }
-
-    fn install_filters(&mut self, filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {
-        let me = Python::attach(|py| self.clone_ref(py));
-        self.with_st(|py, _sup, st| crate::filters::install(py, &me, st, filters))
     }
 }
 

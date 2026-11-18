@@ -1,9 +1,10 @@
 """Assemble the r1-rs library package as the robot's install takes it: {library/r1.py, library/jane_lib.abi3.so,
-models/hand_r1.json, models/resnet18.safetensors}.
+library/jane_lib.build.json, models/hand_r1.json, models/resnet18.safetensors}.
 
     python jl-r1/package/assemble.py --so dist/x86_64/jane_lib.abi3.so --backbone RESNET18.safetensors --out DIR
 
-The extension and its build.json come from ops/build-ext.sh; the backbone from ops/fetch-backbone.py (its sha256 is
+The extension and its build facts come from ops/build-ext.sh (build.json, shipped as library/jane_lib.build.json:
+library/build.json is the name of a night-built library's manifest, another format); the backbone from ops/fetch-backbone.py (its sha256 is
 checked here too). Prints the package's content hash.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ def main() -> int:
     shutil.copyfile(a.so, a.out / "library" / "jane_lib.abi3.so")
     info = a.so.parent / "build.json"
     if info.exists():
-        shutil.copyfile(info, a.out / "library" / "build.json")
+        shutil.copyfile(info, a.out / "library" / "jane_lib.build.json")
     shutil.copyfile(ROOT / "models" / "hand_r1.json", a.out / "models" / "hand_r1.json")
     shutil.copyfile(a.backbone, a.out / "models" / "resnet18.safetensors")
     print(f"{a.out}: sha256 {files_sha(a.out)}")

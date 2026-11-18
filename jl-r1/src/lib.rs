@@ -14,6 +14,12 @@
 pub mod balls;
 pub mod cluster;
 mod reflex;
+pub mod transfer;
+
+pub use transfer::{
+    CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Kept, SphereHit, SphereSearch,
+    Station, TransferRoutine,
+};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,7 +29,7 @@ pub use jl_core;
 use jl_core::bounded::{Counter, Limit, Tally};
 use jl_core::{
     AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, ErrorKind, GiveUpDecision, HookResult,
-    Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind, Routine, RuleId,
+    Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind, RuleId,
 };
 use jl_skills::checker::HandChecker;
 use regex::Regex;
@@ -181,7 +187,7 @@ pub(crate) fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
 
 static STILL_MM: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"still ([0-9.]+) mm").ok());
 
-impl<R: Routine + 'static> R1<R> {
+impl<R: TransferRoutine + 'static> R1<R> {
     /// The library for one procedure run: the supervisor's `crystal` config and the package's `models/` directory
     /// (the hand checker loads on first use, like the original).
     ///
@@ -247,7 +253,7 @@ fn hand_answer(c: &HandChecker, obs: &Observation<'_>) -> HookResult<(Prob, bool
     Ok(Some((p, c.band().is_confident(p))))
 }
 
-impl<R: Routine + 'static> Library<R> for R1<R> {
+impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
     fn version(&self) -> &'static str {
         "r1-rs"
     }

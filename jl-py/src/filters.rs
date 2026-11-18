@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use jl_core::{Arm, CandidateFilters, GraspCandidate, Yaw};
+use jl_core::{Arm, Yaw};
+use jl_r1::{CandidateFilters, GraspCandidate};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyList, PyTuple};
 

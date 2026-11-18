@@ -1,18 +1,28 @@
 """The bench library, round 1, compiled (r1-rs): the Rust port of r1 behind the robot's library interface.
 
-`make(sup)` is what the supervisor loads. The brain is the `jane_lib` extension next to this file (built for x86_64
-with x86-64-v3 instructions); `models/` holds the hand checker (resnet18.safetensors + hand_r1.json). Before loading
-the extension this module checks that the CPU has the instructions it was built for, so an older CPU gets an
-ImportError that names what is missing instead of a crash.
+`make(sup)` is what the supervisor loads. The brain is the `jane_lib` extension next to this file; `models/` holds the
+hand checker (resnet18.safetensors + hand_r1.json). The shipped x86_64 build uses x86-64-v3 instructions: when the
+stamp next to the extension (`jane_lib.build.json`, written by the build) says so and this is an x86_64 machine, the
+CPU is checked first, so an older CPU gets an ImportError that names what is missing instead of a crash. A build
+without the stamp (one built on and for this machine, any architecture) is loaded as it is.
 """
 from __future__ import annotations
 
+import json
 import platform
 from pathlib import Path
 
-MODELS = Path(__file__).resolve().parents[1] / "models"
+HERE = Path(__file__).resolve().parent
+MODELS = HERE.parent / "models"
 # x86-64-v3, as /proc/cpuinfo names the flags (abm = LZCNT)
 NEEDS = ("avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe", "xsave")
+
+
+def _built_for_v3() -> bool:
+    try:
+        return json.loads((HERE / "jane_lib.build.json").read_text()).get("cpu") == "x86-64-v3"
+    except (OSError, ValueError):
+        return False
 
 
 def _missing_flags() -> list[str]:
@@ -26,9 +36,10 @@ def _missing_flags() -> list[str]:
     return [f for f in NEEDS if f not in flags]
 
 
-_missing = _missing_flags()
-if _missing:
-    raise ImportError(f"jane_lib needs CPU support for {', '.join(_missing)} (built for x86-64-v3)")
+if _built_for_v3():
+    _missing = _missing_flags()
+    if _missing:
+        raise ImportError(f"jane_lib needs CPU support for {', '.join(_missing)} (built for x86-64-v3)")
 
 from . import jane_lib  # noqa: E402  (after the CPU check)
 

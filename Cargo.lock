@@ -597,6 +597,7 @@ dependencies = [
  "jl-skills",
  "nalgebra",
  "regex",
+ "serde",
  "serde_json",
 ]
 

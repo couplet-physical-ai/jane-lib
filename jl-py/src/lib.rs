@@ -504,18 +504,21 @@ fn ccfg(sup: &Bound<'_, PyAny>) -> serde_json::Map<String, serde_json::Value> {
 /// Says once, in the supervisor's log (`logging` channel `jane_lib`), where the hand checker runs: info on the GPU,
 /// a warning with the reason on the CPU. A checker that does not load is reported here and again at each tick.
 fn log_checker_device(py: Python<'_>, models: &std::path::Path) {
+    // once per process and models directory: every library of one models directory shares one checker
+    static LOGGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    {
+        let mut seen = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.iter().any(|p| p == models) {
+            return;
+        }
+        seen.push(models.to_owned());
+    }
     let (level, msg) = match jl_r1::checker_device(models) {
         Ok(d) if d.starts_with("gpu") => ("info", format!("hand checker on {d}")),
         Ok(d) => ("warning", format!("hand checker on {d}")),
         Err(e) => ("warning", format!("hand checker does not load: {e}")),
     };
-    let logged = py
-        .import("logging")
-        .and_then(|l| l.call_method1("getLogger", ("jane_lib",)))
-        .and_then(|lg| lg.call_method1(level, (msg,)));
-    if let Err(e) = logged {
-        e.print(py);
-    }
+    log(py, level, &msg);
 }
 
 /// Makes a library for the supervisor `sup`: `library` = `"r1"` (the round-1 port) or `"null"` (no answers);

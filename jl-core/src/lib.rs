@@ -65,10 +65,7 @@ pub use point::{
     AcceptQuery, Action, Arm, Attempt, AttemptRecord, CheckId, DecisionPoint, MonitorChoice, TaskId, Verdict,
 };
 pub use prob::{Band, Prob};
-pub use routine::{
-    CandidateFilters, CollisionSpec, Detached, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Kept, Routine,
-    RoutineError, RoutineResult, SphereHit, SphereSearch, Station, StationId,
-};
+pub use routine::{Detached, Routine, RoutineError, RoutineResult, StationId};
 pub use units::{Metres, Radians, Seconds};
 
 /// A value outside the domain of a jl-core newtype (a probability outside `[0, 1]`, a frame whose pixel count does not

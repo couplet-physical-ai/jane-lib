@@ -1,7 +1,9 @@
 //! Balls of unknown radius in the pole camera's points: known-radius proposals from the routine's own sphere search,
 //! a free-radius least-squares fit round each, merged by centre.
 
-use jl_core::{Plane, Points, Routine, RoutineResult, SphereSearch};
+use jl_core::{Plane, Points, RoutineResult};
+
+use crate::transfer::{SphereSearch, TransferRoutine};
 use nalgebra::{DMatrix, DVector};
 
 /// One merged ball.
@@ -140,7 +142,7 @@ struct Prop {
 ///
 /// # Errors
 /// The routine's subsampling failed (a failing sphere search for one radius is skipped, as at fit time).
-pub fn find_balls<R: Routine>(
+pub fn find_balls<R: TransferRoutine>(
     routine: &R,
     pts: &Points,
     plane: Option<&Plane>,

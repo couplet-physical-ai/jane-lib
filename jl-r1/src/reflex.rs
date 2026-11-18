@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use jl_core::{
-    Arm, CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Kept, Report, Routine,
-    RoutineResult, Station, StationId, Yaw,
+use jl_core::{Arm, Report, RoutineResult, StationId, Yaw};
+
+use crate::transfer::{
+    CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Kept, Station, TransferRoutine,
 };
 use serde_json::{Value, json};
 
@@ -56,7 +57,7 @@ pub(crate) struct ApproachFacts {
 }
 
 /// Notes since the last `plan_task` (all notes when there is none).
-fn since_plan<R: Routine>(routine: &R) -> RoutineResult<Vec<jl_core::Note>> {
+fn since_plan<R: TransferRoutine>(routine: &R) -> RoutineResult<Vec<jl_core::Note>> {
     let ev = routine.notes()?;
     let k0 = ev.iter().rposition(|e| e.event == "plan_task").unwrap_or(0);
     Ok(ev.into_iter().skip(k0).collect())
@@ -69,7 +70,7 @@ fn floats(v: &Value) -> Option<Vec<f64>> {
 impl ApproachFacts {
     /// From the routine's own notes since its last plan: the object it aimed at and the wrist camera's measured
     /// pre-grasp side-step; and the arm's clearance to the lab map where it stopped.
-    pub(crate) fn read<R: Routine>(routine: &mut R, side: Option<Arm>) -> Self {
+    pub(crate) fn read<R: TransferRoutine>(routine: &mut R, side: Option<Arm>) -> Self {
         let mut out = Self {
             side,
             ..Self::default()
@@ -111,7 +112,7 @@ impl ApproachFacts {
 }
 
 /// The failed attempt planned a pre-grasp (from the routine's notes since its last plan).
-pub(crate) fn approached<R: Routine>(routine: &R) -> bool {
+pub(crate) fn approached<R: TransferRoutine>(routine: &R) -> bool {
     since_plan(routine).is_ok_and(|ev| {
         ev.iter()
             .any(|e| e.event == "plan" && e.text("label") == Some("pre-grasp"))
@@ -119,7 +120,7 @@ pub(crate) fn approached<R: Routine>(routine: &R) -> bool {
 }
 
 /// The arm's tool yaw now.
-pub(crate) fn tcp_yaw<R: Routine>(routine: &mut R, side: Option<Arm>) -> Option<Yaw> {
+pub(crate) fn tcp_yaw<R: TransferRoutine>(routine: &mut R, side: Option<Arm>) -> Option<Yaw> {
     let arm = side?;
     let q = routine.joints(arm).ok()?;
     routine.tcp_transform(arm, &q).ok().map(|t| t.yaw())
@@ -159,7 +160,7 @@ struct Filters {
     enumerate_arms: bool,
 }
 
-fn install<R: Routine + 'static>(state: &Arc<Mutex<State>>, cfg: &Config, routine: &mut R) {
+fn install<R: TransferRoutine + 'static>(state: &Arc<Mutex<State>>, cfg: &Config, routine: &mut R) {
     {
         let mut st = lock(state);
         if st.installed {
@@ -178,7 +179,7 @@ fn install<R: Routine + 'static>(state: &Arc<Mutex<State>>, cfg: &Config, routin
 
 /// Planning only: does `side` reach a grasp of the choice's object from which its place spot has a release plan?
 /// Grasp IK solutions for up to `n_grasp` yaws are each tried as the place plan's start.
-fn side_ok<R: Routine>(
+fn side_ok<R: TransferRoutine>(
     state: &Mutex<State>,
     routine: &mut R,
     side: Arm,
@@ -212,14 +213,14 @@ fn side_ok<R: Routine>(
     Ok(false)
 }
 
-fn note<R: Routine>(routine: &mut R, why: &str, side: Arm) -> RoutineResult<()> {
+fn note<R: TransferRoutine>(routine: &mut R, why: &str, side: Arm) -> RoutineResult<()> {
     let mut m = serde_json::Map::new();
     m.insert("why".to_owned(), Value::String(why.to_owned()));
     m.insert("side".to_owned(), Value::String(side.as_str().to_owned()));
     routine.note("r1_arm", m)
 }
 
-impl<R: Routine> CandidateFilters<R> for Filters {
+impl<R: TransferRoutine> CandidateFilters<R> for Filters {
     fn pick_begin(&self, arm: Option<Arm>) {
         lock(&self.state).cur_side = arm;
     }
@@ -364,7 +365,7 @@ impl<R: Routine> CandidateFilters<R> for Filters {
 }
 
 /// The approach reflex (after the back-off, before the next attempt).
-pub(crate) fn run_approach<R: Routine + 'static>(
+pub(crate) fn run_approach<R: TransferRoutine + 'static>(
     state: &Arc<Mutex<State>>,
     cfg: &Config,
     routine: &mut R,
@@ -469,7 +470,7 @@ pub(crate) fn run_approach<R: Routine + 'static>(
 /// Planning only (no motion): the grasp yaws whose whole approach passes the routine's own checks WITH the measured
 /// sag correction: grasp IK, pre-grasp IK (7 cm up), then the straight descent from where the soft arm really stops
 /// (pre-grasp minus the side-step) to the corrected hover (2 cm up) and on to the corrected grasp.
-fn feasible_yaws<R: Routine>(
+fn feasible_yaws<R: TransferRoutine>(
     state: &Mutex<State>,
     routine: &mut R,
     side: Arm,
@@ -555,7 +556,11 @@ fn feasible_yaws<R: Routine>(
 }
 
 /// The no-arm reflex: re-perceive (and adapt), then a planning-only reach diagnosis for the log.
-pub(crate) fn run_no_arm<R: Routine + 'static>(state: &Arc<Mutex<State>>, cfg: &Config, routine: &mut R) -> Report {
+pub(crate) fn run_no_arm<R: TransferRoutine + 'static>(
+    state: &Arc<Mutex<State>>,
+    cfg: &Config,
+    routine: &mut R,
+) -> Report {
     install(state, cfg, routine);
     let mut out = serde_json::Map::new();
     out.insert("enumerate".to_owned(), json!(cfg.enumerate_arms));
@@ -583,7 +588,7 @@ pub(crate) fn run_no_arm<R: Routine + 'static>(state: &Arc<Mutex<State>>, cfg: &
 
 /// Planning-only evidence for the log: per arm, how many grasp yaws solve kinematically, collision-free without the
 /// lab map, and collision-free with it (fingers exempt, as the routine checks).
-fn reach_diag<R: Routine>(state: &Mutex<State>, routine: &mut R, ball: [f64; 3]) -> RoutineResult<Value> {
+fn reach_diag<R: TransferRoutine>(state: &Mutex<State>, routine: &mut R, ball: [f64; 3]) -> RoutineResult<Value> {
     lock(state).precheck = true;
     let cands = routine.grasp_candidates(ball);
     lock(state).precheck = false;
@@ -635,7 +640,7 @@ fn reach_diag<R: Routine>(state: &Mutex<State>, routine: &mut R, ball: [f64; 3])
 }
 
 /// The search reflex.
-pub(crate) fn run_search<R: Routine + 'static>(
+pub(crate) fn run_search<R: TransferRoutine + 'static>(
     state: &Arc<Mutex<State>>,
     cfg: &Config,
     routine: &mut R,
@@ -671,7 +676,7 @@ fn max_abs2(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// Radius: the routine's detector fits spheres of its configured radius only; an object in the dish that the
 /// routine's own radius did not propose, more than 2 mm off it, is adopted (mass scaled by volume).
-fn adopt_radius<R: Routine>(
+fn adopt_radius<R: TransferRoutine>(
     state: &Mutex<State>,
     routine: &mut R,
     b: &crate::balls::Ball,
@@ -703,7 +708,7 @@ fn adopt_radius<R: Routine>(
 
 /// Pole camera, the routine's perception: find the object (any radius 7-17 mm) in the dish or on the bench round
 /// it; adopt its radius when it differs from the routine's; widen the pick search to cover it.
-fn search<R: Routine>(
+fn search<R: TransferRoutine>(
     state: &Mutex<State>,
     routine: &mut R,
     adapt: bool,
