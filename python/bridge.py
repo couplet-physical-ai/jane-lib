@@ -1,21 +1,26 @@
 """The routine bridge: typed requests from the bench library to the live routine, answered with what the routine reports.
 
-A pure adapter. It holds no decisions, thresholds or retries: every number it uses arrives in the request, and every
-answer is the routine's own (its perception, its item matcher, its planner, its checks). It is the one place where the
-routine's API names appear.
+A pure adapter, and the one place where the routine's API names appear. It holds no decisions, thresholds or retries:
+every number it uses arrives in the request, and every answer is the routine's own (its perception, its item matcher,
+its planner, its checks). The candidate filters are data (jl-core `FilterSet`) laid over the routine's own candidate
+lists; each wrapped routine method falls back to the routine's own result when a filter would leave nothing or when
+applying it fails, so the bridge never raises into the routine.
 
 Wire format (jl-core `RoutineRequest` / `RoutineReply`): a request is {"op": <snake_case name>, ...fields}, a reply
-{"kind": <snake_case name>, ...fields}; a routine error comes back as {"kind": "error", "reason": text}.
+{"kind": <snake_case name>, ...fields}; a routine error comes back as {"kind": "error", "reason": text}. A point
+cloud is packed: {"f32le": base64 over little-endian float32 x, y, z}.
 `handle(sup, text) -> text` is the compiled library's entry; `call(sup, obj) -> obj` is the same without JSON.
 
 Two routine families are served:
 - sphere: a routine with `stations` and `observe_top` (one sphere moved from a pick station to a place station);
 - box: a routine with `steps`, `region` and `wrist_look` (box items in taught regions, one or more steps).
+A filter set made for one step of a box routine applies only while the routine is at that step.
 
 `ask_look` (the look skill, D61) is answered by the supervisor's `look`, whatever the family: no answer without it.
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import math
@@ -120,19 +125,39 @@ def _region(st, key: str) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ queries
+def _work_order(sup):
+    try:
+        from learning.vla.jev.supervisor import TASK_TEXT
+    except ImportError:
+        return None
+    return TASK_TEXT.get(getattr(sup, "task", None)) or None
+
+
+def _cameras(st) -> list:
+    names = getattr(getattr(getattr(st, "bench", None), "cameras", None), "names", None)
+    return [str(c) for c in names] if names is not None else []
+
+
+def _robot_xy(st):
+    """Where the robot stands: the midpoint of its arm bases (world x, y), when the routine describes them."""
+    arms = getattr(getattr(st, "desc", None), "arms", None)
+    try:
+        b = [np.asarray(arms[s].base_pose, float)[:2] for s in ARMS]
+    except (TypeError, KeyError, AttributeError, IndexError, ValueError):
+        return None
+    xy = (b[0] + b[1]) / 2.0
+    return [float(xy[0]), float(xy[1])] if np.isfinite(xy).all() else None
+
+
+def _place_of(st) -> dict:
+    """The current step's place, the way the routine reads it (the step's own, else the routine's)."""
+    return st.cur.get("place") or st.rc.get("place") or {}
+
+
 def describe(sup, st, a) -> dict:
     fam = family(st)
     out = {"kind": "description", "family": fam, "object": {"kind": "unknown"}, "regions": {}, "step": None,
-           "cameras": [], "work_order": None}
-    try:
-        from learning.vla.jev.supervisor import TASK_TEXT
-        out["work_order"] = TASK_TEXT.get(sup.task) or None
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        out["cameras"] = [str(c) for c in st.bench.cameras.names]
-    except Exception:  # noqa: BLE001
-        pass
+           "cameras": _cameras(st), "work_order": _work_order(sup), "robot_xy": None}
     if fam == "sphere":
         out["object"] = {"kind": "sphere", "radius": float(st.r), "mass": float(st.mass)}
         out["regions"] = {k: _region(st, k) for k in st.stations}
@@ -140,16 +165,19 @@ def describe(sup, st, a) -> dict:
         tg = st.cur["target"]
         out["object"] = {"kind": "box", "size": [float(v) for v in st.size], "mass": float(st.mass),
                          "faces": [int(f) for f in tg.get("faces", (0, 1, 2))]}
-        place = st.cur.get("place") or st.rc.get("place") or {}
+        out["robot_xy"] = _robot_xy(st)
+        place = _place_of(st)
         keys = ["pick", "place", "place_check", "aside", place.get("clear")]
         for k in dict.fromkeys(x for x in keys if x):
             if k in st.cur or k in st.rc:
                 out["regions"][k] = _region(st, k)
-        out["step"] = {"index": st.steps.index(st.cur), "count": len(st.steps),
-                       "positions": len(place.get("spots") or []), "clear_region": place.get("clear"),
-                       "check_region": "place_check" if "place_check" in st.cur else None,
-                       "aside_region": "aside" if ("aside" in st.cur or "aside" in st.rc) else None,
-                       "grip_depth": float(st.cur.get("grip_depth", st.rc.get("grip_depth", 0.03)))}
+        k = _step_now(st)
+        if k is not None:
+            out["step"] = {"index": k, "count": len(st.steps), "positions": len(_spots0(st, k, place)),
+                           "clear_region": place.get("clear"),
+                           "check_region": "place_check" if "place_check" in st.cur else None,
+                           "aside_region": "aside" if ("aside" in st.cur or "aside" in st.rc) else None,
+                           "grip_depth": float(st.cur.get("grip_depth", st.rc.get("grip_depth", 0.03)))}
     return out
 
 
@@ -189,7 +217,14 @@ def points(sup, st, a) -> dict:
         & (pts[:, 2] > z - float(a["below"])) & (pts[:, 2] < z + float(a["above"]))
     sel = pts[m]
     k = max(1, math.ceil(len(sel) / max(1, int(a["max_points"]))))
-    return {"kind": "points", "points": np.round(sel[::k], 5).tolist()}
+    return {"kind": "points", "points": pack_points(sel[::k])}
+
+
+def pack_points(pts) -> dict:
+    """A point cloud in the wire's packed form: base64 over little-endian float32 x, y, z (non-finite points dropped)."""
+    a = np.asarray(pts, float).reshape(-1, 3)
+    a = a[np.isfinite(a).all(axis=1)]
+    return {"f32le": base64.b64encode(np.ascontiguousarray(a, "<f4").tobytes()).decode("ascii")}
 
 
 def look(sup, st, a) -> dict:
@@ -291,18 +326,24 @@ def mark_search_region(sup, st, a) -> dict:
     return DONE
 
 
+def _spots0(st, k, place=None) -> list:
+    """The fixed place positions step `k` started with (cached per step: a skip rewrites the step's own list)."""
+    cache = st.__dict__.setdefault("_jl_spots0", {})
+    if k not in cache:
+        cache[k] = list((place if place is not None else _place_of(st)).get("spots") or [])
+    return cache[k]
+
+
 def set_filters(sup, st, a) -> dict:
     """Data the routine's own candidate choices are filtered by (the whole set, replacing the previous one)."""
     f = dict(a.get("filters") or {})
     st._jl_filters = f
-    if family(st) == "box":
-        place = st.cur.get("place") or {}
-        if place.get("spots") and getattr(st, "_jl_spots0", None) is None:
-            st._jl_spots0 = list(place["spots"])
-        if getattr(st, "_jl_spots0", None) is not None:
-            skip = set(int(k) for k in f.get("skip_positions") or ())
-            keep = [s for k, s in enumerate(st._jl_spots0) if k not in skip]
-            st.cur["place"] = {**place, "spots": keep or list(st._jl_spots0)}
+    if family(st) == "box" and (f.get("step") is None or f.get("step") == _step_now(st)):
+        spots0 = _spots0(st, _step_now(st))
+        if spots0:   # a step with no fixed positions is never given any
+            skip = {int(k) for k in f.get("skip_positions") or ()}
+            keep = [p for k, p in enumerate(spots0) if k not in skip]
+            st.cur["place"] = {**_place_of(st), "spots": keep or list(spots0)}
     if not getattr(st, "_jl_wrapped", False):
         st._jl_wrapped = True
         {"box": _wrap_box, "sphere": _wrap_sphere}.get(family(st), lambda s: None)(st)
@@ -325,14 +366,41 @@ def _in_zone(xy, zone) -> bool:
 
 
 def _step_now(st):
-    """The routine's current step (box routines), else None."""
-    return st.steps.index(st.cur) if family(st) == "box" else None
+    """The routine's current step (box routines: the position of the current step in its order), else None."""
+    if family(st) != "box":
+        return None
+    k = next((k for k, s in enumerate(st.steps) if s is st.cur), None)
+    if k is None and st.cur in st.steps:
+        k = st.steps.index(st.cur)
+    return k
 
 
 def _flt(st) -> dict:
     """The filter set, while the routine is at the step it was made for (a set with no step: always)."""
     f = getattr(st, "_jl_filters", None) or {}
     return f if f.get("step") is None or f.get("step") == _step_now(st) else {}
+
+
+def _with_only(st, name: str, arm: str, refused, run):
+    """`run()` while the routine's per-arm method `name` answers `refused` for every arm but `arm` (the method is
+    restored after); None when the routine raised."""
+    had = name in st.__dict__
+    orig = getattr(st, name, None)
+    if orig is None:
+        return None
+
+    def only(side, *a, **k):
+        return orig(side, *a, **k) if side == arm else refused
+    setattr(st, name, only)
+    try:
+        return run()
+    except Exception:  # noqa: BLE001 - the routine's own choice follows
+        return None
+    finally:
+        if had:
+            setattr(st, name, orig)
+        else:
+            delattr(st, name)
 
 
 def _wrap_sphere(st) -> None:
@@ -348,46 +416,45 @@ def _wrap_sphere(st) -> None:
 
     def grasp_candidates(ball_c, yaws=None):
         c = o_gc(ball_c, yaws)
-        keep = [(p, y) for p, y in c if _yaw_ok(y, st._jl_side, _flt(st).get("yaw_windows") or [])]
-        return keep or c
-
-    def arm_ok(side, ball, spot, floor_z, hmap) -> bool:   # the routine's own grasp and place planning, one arm
-        q0 = np.asarray(getattr(st.bench.refresh(), side).q, float)
-        ck = {**st._ck(side, avoid_balls=False, finger_q=st.r + 0.010), "ignore_env": "fingers"}
-        st._jl_side = side
         try:
-            cands = st.grasp_candidates(ball.center)
-        finally:
-            st._jl_side = None
-        for pose, _ in cands[:6]:
-            qg = st.planners[side].ik(pose, q0, collision_kwargs=ck)
-            if qg is not None and st.place_plan(side, spot, floor_z, hmap, qg) is not None:
-                return True
-        return False
+            keep = [(p, y) for p, y in c if _yaw_ok(y, st._jl_side, _flt(st).get("yaw_windows") or [])]
+        except Exception:  # noqa: BLE001 - the routine's own candidates
+            return c
+        return keep or c
 
     def choose_arm(ball, spot, floor_z, hmap):
         first = _arm(_flt(st).get("arm_first"))
-        if first in ARMS and arm_ok(first, ball, spot, floor_z, hmap):
-            return first
+        if first in ARMS:   # the routine's own arm choice with only that arm, then as it is
+            side = _with_only(st, "ik_any", first, (None, None), lambda: o_ca(ball, spot, floor_z, hmap))
+            if side == first:
+                return side
         return o_ca(ball, spot, floor_z, hmap)
 
     def observe_top(*a, **k):
         sc = o_ot(*a, **k)
-        f = _flt(st)
         if sc is None:
             return sc
-        if f.get("pick_zone"):
-            drop = f.get("drop_zone") or {}
-            sc.balls = [b for b in sc.balls if (b.extra or {}).get("station") != "pick"
-                        or (_in_zone(b.center[:2], f["pick_zone"]) and not _in_zone(b.center[:2], drop))]
-        if getattr(sc, "spots", None):
-            ex = f.get("exclude_spots") or []
-            keep = [s for s in sc.spots if not any(math.hypot(s["xy"][0] - d["xy"][0], s["xy"][1] - d["xy"][1])
-                                                   < d["radius"] for d in ex)] or sc.spots
-            pref = f.get("prefer_spots") or []
-            if pref:
-                keep = sorted(keep, key=lambda s: min(math.hypot(s["xy"][0] - p[0], s["xy"][1] - p[1]) for p in pref))
-            sc.spots = keep
+        try:
+            f = _flt(st)
+            balls, spots = sc.balls, getattr(sc, "spots", None)
+            if f.get("pick_zone"):
+                drop = f.get("drop_zone") or {}
+                balls = [b for b in balls if (b.extra or {}).get("station") != "pick"
+                         or (_in_zone(b.center[:2], f["pick_zone"]) and not _in_zone(b.center[:2], drop))]
+            if spots:
+                ex = f.get("exclude_spots") or []
+                keep = [s for s in spots if not any(math.hypot(s["xy"][0] - d["xy"][0], s["xy"][1] - d["xy"][1])
+                                                    < d["radius"] for d in ex)] or spots
+                pref = f.get("prefer_spots") or []
+                if pref:   # the preferred spots first, in their order
+                    keep = sorted(keep, key=lambda s: min(math.hypot(s["xy"][0] - p[0], s["xy"][1] - p[1])
+                                                          for p in pref))
+                spots = keep
+        except Exception:  # noqa: BLE001 - the routine's own scene
+            return sc
+        sc.balls = balls
+        if spots is not None:
+            sc.spots = spots
         return sc
 
     st.grasp_candidates, st.pick, st.choose_arm, st.observe_top = grasp_candidates, pick, choose_arm, observe_top
@@ -407,28 +474,29 @@ def _wrap_box(st) -> None:
 
     def grasp_poses(it, flip=False):
         c = o_gp(it, flip)
-        keep = [(p, y) for p, y in c if _yaw_ok(y, st._jl_side, _flt(st).get("yaw_windows") or [])]
+        try:
+            keep = [(p, y) for p, y in c if _yaw_ok(y, st._jl_side, _flt(st).get("yaw_windows") or [])]
+        except Exception:  # noqa: BLE001 - the routine's own candidates
+            return c
         return keep or c
 
     def choose_arm(it, flip=False, key="place"):
         first = _arm(_flt(st).get("arm_first"))
-        if first in ARMS:   # the routine's own grasp and release planning, for that arm first
-            gp = st.plan_grasp(first, it, flip)
-            if gp is not None:
-                st._attach(it, st.grip_depth(it))
-                rp = st.plan_release(first, it, gp[1], key)
-                st.held = None
-                if rp is not None:
-                    return first, gp
+        if first in ARMS:   # the routine's own arm choice (its grasp and release planning) with only that arm first
+            side, gp = _with_only(st, "plan_grasp", first, None, lambda: o_ca(it, flip, key)) or (None, None)
+            if side == first:
+                return side, gp
         return o_ca(it, flip, key)
 
     def release_poses(it, key="place"):
         pref = (_flt(st).get("prefer_spots") or []) if key == "place" else []
         out, saved = [], st.spot
         try:
-            for xy in pref:
+            for xy in pref:   # the routine's own release poses at the preferred spots first
                 st.spot = _to_stage_xy(st, xy)
                 out += o_rp(it, key)
+        except Exception:  # noqa: BLE001
+            out = []
         finally:
             st.spot = saved
         return out + o_rp(it, key)
@@ -436,16 +504,22 @@ def _wrap_box(st) -> None:
     def look(key, *, widen=0.0):
         cs, it = o_look(key, widen=widen)
         hint = _flt(st).get("pick_item")
-        if it is None and key == "pick" and hint and int(hint.get("step", -1)) == st.steps.index(st.cur):
-            it = _box_of_item(st, hint["item"])
-            cs = [*cs, it]
+        if it is None and key == "pick" and hint and int(hint.get("step", -1)) == _step_now(st):
+            try:
+                hit = _box_of_item(st, hint["item"])
+            except Exception:  # noqa: BLE001 - the routine's own look
+                return cs, it
+            return [*cs, hit], hit
         return cs, it
 
     def run_step(action):
         done = getattr(st, "_jl_done_step", None)
-        if done is not None and done == st.steps.index(st.cur):
+        if done is not None and done == _step_now(st):   # the library's second view saw this step done
             st._jl_done_step = None
-            st.note("step_done_seen", step=done, how="a second view of the place")
+            try:
+                st.note("step_done_seen", step=done, how="a second view of the place")
+            except Exception:  # noqa: BLE001
+                pass
             return {"success": True, "reason": "", "attempts": 0}
         return o_step(action)
 

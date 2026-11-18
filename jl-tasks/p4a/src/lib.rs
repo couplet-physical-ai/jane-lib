@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use jl_core::{StationId, TaskId};
+use jl_core::{CheckId, Confidence, Metres, Prob, RuleId, StationId, TaskId};
 use jl_skills::tasks::{CheckRule, TaskModule};
 
 /// The procedure id.
@@ -30,64 +30,65 @@ pub fn place_station() -> StationId {
 
 /// The procedure id text.
 pub const TASK: &str = "P4a";
-/// The object's nominal radius (m): a 25 mm sphere.
-pub const OBJECT_RADIUS_M: f64 = 0.0125;
-/// The radii of the balls this bench uses (m): a ball of another size may be in the dish.
-pub const RADIUS_BAND_M: (f64, f64) = (0.007, 0.017);
+/// The object's nominal radius: a 25 mm sphere.
+pub const OBJECT_RADIUS: Metres = Metres::new(0.0125);
+/// The radii of the balls this bench uses: a ball of another size may be in the dish.
+pub const RADIUS_BAND: (Metres, Metres) = (Metres::new(0.007), Metres::new(0.017));
 /// The wrist camera's centring check: its id.
 pub const CENTRING_CHECK: &str = "T1.recentre_iterate";
-/// Go on when the ball is at most this far off the aim (mm).
-pub const CENTRING_GO_MM: f64 = 4.0;
-/// Stop when it is at least this far off (mm); between the two the rule is not sure.
-pub const CENTRING_STOP_MM: f64 = 6.0;
+/// Go on when the ball is at most this far off the aim.
+pub const CENTRING_GO: Metres = Metres::new(0.004);
+/// Stop when it is at least this far off; between the two the rule is not sure.
+pub const CENTRING_STOP: Metres = Metres::new(0.006);
+/// P(going on is right) when centred, off the aim, and in between.
+pub const CENTRING_P: (f64, f64, f64) = (0.85, 0.15, 0.55);
 
 /// The P4a task module.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct P4a;
 
-/// The number after "still " and before " mm" in the routine's centring text.
-fn off_aim_mm(reason: &str) -> Option<f64> {
+/// The distance after "still " and before " mm" in the routine's centring text.
+fn off_aim(reason: &str) -> Option<Metres> {
     let (_, after) = reason.split_once("still ")?;
     let (num, _) = after.split_once(" mm")?;
-    num.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    num.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(Metres::from_mm)
+}
+
+fn rule(go_on: bool, p: f64, confidence: Confidence, id: &str) -> Option<CheckRule> {
+    Some(CheckRule {
+        go_on,
+        p: Prob::new(p).ok()?,
+        confidence,
+        rule: RuleId::new(id),
+    })
 }
 
 impl TaskModule for P4a {
-    fn task(&self) -> &str {
-        TASK
+    fn task(&self) -> TaskId {
+        task()
     }
 
-    fn radius_band(&self, _r0: f64) -> Option<(f64, f64)> {
-        Some(RADIUS_BAND_M)
+    fn radius_band(&self, _r0: Metres) -> Option<(Metres, Metres)> {
+        Some(RADIUS_BAND)
     }
 
-    fn accept(&self, check: &str, reason: &str) -> Option<CheckRule> {
-        if check != CENTRING_CHECK {
+    fn accept(&self, check: &CheckId, reason: &str) -> Option<CheckRule> {
+        if check.as_str() != CENTRING_CHECK {
             return None;
         }
-        let mm = off_aim_mm(reason)?;
-        Some(if mm <= CENTRING_GO_MM {
-            CheckRule {
-                go_on: true,
-                p: 0.85,
-                confident: true,
-                rule: "p4a:centred<=4mm".to_owned(),
-            }
-        } else if mm >= CENTRING_STOP_MM {
-            CheckRule {
-                go_on: false,
-                p: 0.15,
-                confident: true,
-                rule: "p4a:centred>=6mm".to_owned(),
-            }
+        let off = off_aim(reason)?;
+        let (p_go, p_stop, p_unsure) = CENTRING_P;
+        if off <= CENTRING_GO {
+            rule(true, p_go, Confidence::Confident, "p4a:centred<=4mm")
+        } else if off >= CENTRING_STOP {
+            rule(false, p_stop, Confidence::Confident, "p4a:centred>=6mm")
         } else {
-            CheckRule {
-                go_on: true,
-                p: 0.55,
-                confident: false,
-                rule: "p4a:centred:unsure".to_owned(),
-            }
-        })
+            rule(true, p_unsure, Confidence::Unsure, "p4a:centred:unsure")
+        }
     }
 }
 

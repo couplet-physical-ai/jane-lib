@@ -1,8 +1,12 @@
 """The generic bench library: the five hooks the supervisor calls, for any pick-and-place routine.
 
-monitor / hold: the hand checker (checker.py). accept: the task module's inline-check rules, if any. decide: the
-failure adapter (failures.py) -> the ladder planner (ladder.py) -> the recovery code (recover.py), through the
-routine bridge (bridge.py).
+monitor / hold: the hand checker (checker.py) through its bench-relative gate; a sure answer or none. A checker that
+cannot answer (an error, a value that is not finite) gives no answer, never a clear one, and is counted; no top frame
+is no answer. accept: the
+task module's inline-check rules, if any. decide: the failure adapter (failures.py) -> the ladder planner (ladder.py) ->
+the recovery code (recover.py), through the routine bridge (bridge.py). The planner's memory and the candidate filters
+belong to the routine's current step; a new step starts fresh. Every error handled is counted by kind (`take_errors`,
+the same keys as the Rust build's `ErrorKind`).
 """
 from __future__ import annotations
 
@@ -10,118 +14,162 @@ import logging
 import math
 from pathlib import Path
 
-from . import tasks
-from .checker import Gate, HandChecker
+from .checker import HAND_GATE, CheckerError, Gate, HandChecker, resolve_device
 from .failures import classify
-from .ladder import HAND_RECENT_TICKS, Facts, Family, Memory, plan
-from .recover import Ctx, arm_name, run_for
+from .ladder import HAND_RECENT_TICKS, MAX_RUN_DECISIONS, Facts, Family, Memory, budget, plan
+from .recover import TOP_CAMERA, AskError, Ctx, arm_name, ask, run_for
 
 log = logging.getLogger("bench.generic")
 
 try:  # the supervisor's base class when the robot stack is on the path
     from learning.novel.crystal import Library as _Base
-except Exception:  # noqa: BLE001 - offline replay
+except ImportError:  # offline replay
     _Base = object
 
 INSTANT_S = 0.5
-HAND_GATE = 0.65
-VERSION = "generic-py-1"
+VERSION = "generic-py-2"
+ERROR_KINDS = ("checker", "non_finite", "panic", "bridge", "wire", "unexpected_reply", "input")
 
 
 class Generic(_Base):
-    version = VERSION
-
-    def __init__(self, sup, call, models: Path, checker=None):
+    def __init__(self, sup, call, models: Path, modules=(), checker=None, device: str | None = None):
+        """`modules`: the task modules of the build (the one whose task is the run's is used); `device`: the checker's
+        device choice (`auto`, `cpu`, `gpu`; default `JL_CHECKER_DEVICE`, else `auto`), as the Rust build's."""
         self.sup = sup
         self.call = call
         self.models = Path(models)
-        self.task_mod = tasks.module_for(getattr(sup, "task", None))
+        task = str(getattr(sup, "task", None) or "")
+        self.task_mod = next((m for m in modules if m.task == task), None)
+        self.step_index = None
         self.mem = Memory()
         self.filters: dict = {}
         self.state: dict = {}
+        self.run_decisions = 0
         self.desc: dict | None = None
         self.gate = Gate()
-        self.ticks_since_hand = 10 ** 6
         self._checker = checker
+        if checker is not None:
+            self.device = str(checker.dev)
+        else:
+            try:
+                self.device = resolve_device(device)
+            except Exception as e:  # noqa: BLE001 - no torch, or no GPU when one is required: the checker will not load
+                log.warning("hand checker device: %s", e)
+                self.device = "cpu"
+        self.version = f"{VERSION}+{'gpu' if self.device.startswith('cuda') else 'cpu'}"
+        self.errors: dict = {}
         self.n_default = 0
 
-    # ---------------------------------------------------------------- the routine
-    def describe(self) -> dict:
-        if self.desc is None:
-            r = self.call({"op": "describe"})
-            self.desc = r if isinstance(r, dict) and r.get("kind") == "description" else {"family": "other"}
-        return self.desc
+    def count(self, kind: str) -> None:
+        self.errors[kind] = min(self.errors.get(kind, 0) + 1, 2 ** 32 - 1)
 
-    def family(self) -> Family:
-        try:
-            return Family(self.describe().get("family"))
-        except ValueError:
-            return Family.OTHER
+    def take_errors(self) -> dict:
+        """The errors handled since the last call, by kind; the counters start over."""
+        out, self.errors = self.errors, {}
+        return out
 
     # ---------------------------------------------------------------- monitor / hold
     def checker(self):
         if self._checker is None:
-            self._checker = HandChecker(self.models)
+            self._checker = HandChecker(self.models, device=self.device)
         return self._checker
 
-    def _hand(self, frames) -> float | None:
-        if "top" not in (frames or {}):
+    def _hand(self, frames, learn: bool) -> float | None:
+        top = (frames or {}).get(TOP_CAMERA)
+        if top is None:   # no top frame: no answer, not an error
             return None
-        h = self.gate(self.checker().raw(frames["top"]))
-        self.ticks_since_hand = 0 if h >= HAND_GATE else min(self.ticks_since_hand + 1, 10 ** 6)
+        try:
+            p = self.checker().raw(top)
+        except CheckerError as e:
+            self.count(e.kind)
+            return None
+        except Exception as e:  # noqa: BLE001 - the checker does not load (files, torch): no answer, counted
+            log.warning("hand checker: %r", e)
+            self.count("checker")
+            return None
+        if not math.isfinite(p) or not 0.0 <= p <= 1.0:
+            self.count("non_finite")
+            return None
+        return self.gate.apply(p, learn)
+
+    def _sure(self, frames, learn: bool) -> float | None:
+        """A sure answer or none: below the band no hand, at or above HAND_GATE a hand; in between no answer."""
+        h = self._hand(frames, learn)
+        if h is None or self.checker().lo <= h < HAND_GATE:
+            return None
         return h
 
     def monitor(self, frames, sensors, stage):
-        """A sure answer or none: below the band, no hand (keep going); at or above HAND_GATE, a hand (pause); in
-        between, no answer (the supervisor keeps going, or asks its slower layer when it has one)."""
-        h = self._hand(frames)
+        h = self._sure(frames, True)
         if h is None:
-            return None
-        lo = self.checker().lo
-        if lo <= h < HAND_GATE:
             return None
         return {"probs": {"CONTINUE": 1.0 - h, "PAUSE": h, "ABORT_STAGE": 0.0}, "hand": h, "confident": True}
 
     def hold(self, frames, sensors, stage):
-        m = self.monitor(frames, sensors, stage)
-        return None if m is None else {"hand": m["hand"], "confident": True}
+        h = self._sure(frames, False)
+        return None if h is None else {"hand": h, "confident": True}
 
     # ---------------------------------------------------------------- inline checks
     def accept(self, wid, reason, sensors, frames, stage):
         return None if self.task_mod is None else self.task_mod.accept(str(wid), str(reason or ""))
 
     # ---------------------------------------------------------------- decision points
-    def facts(self, verdict: dict, fam: Family) -> Facts:
-        desc = self.describe()
+    def _enter_step(self, step) -> None:
+        if step != self.step_index:
+            self.step_index = step
+            self.mem = Memory()
+            self.filters = {"step": step}
+            self.state.pop("grip0", None)
+
+    def facts(self, verdict: dict) -> Facts:
+        """What the routine says beyond the failure text; AskError when it does not describe itself."""
+        desc = ask(self.call, {"op": "describe"})
+        self.desc = desc
+        try:
+            fam = Family(desc.get("family"))
+        except ValueError:
+            fam = Family.OTHER
         step = desc.get("step") or {}
+        self._enter_step(None if desc.get("step") is None else int(step["index"]))
         arm, approached = None, False
         if fam is not Family.OTHER:
-            r = self.call({"op": "last_attempt"})
-            if isinstance(r, dict) and r.get("kind") == "attempt":
+            try:
+                r = ask(self.call, {"op": "last_attempt"})
                 arm = None if r.get("arm") is None else str(r["arm"]).lower()
                 approached = bool(r.get("approached"))
+            except AskError as e:
+                self.count(e.kind)
         arm = (verdict or {}).get("arm") if (verdict or {}).get("arm") in ("left", "right") else arm
         yaw = None
         if approached and arm is not None:
-            r = self.call({"op": "arm_pose", "arm": arm_name(arm)})
-            if isinstance(r, dict) and r.get("kind") == "pose" and math.isfinite(float(r["yaw"])):
-                yaw = float(r["yaw"])
-        return Facts(fam, arm, yaw, approached, self.ticks_since_hand <= HAND_RECENT_TICKS,
+            try:
+                y = float(ask(self.call, {"op": "arm_pose", "arm": arm_name(arm)})["yaw"])
+                if math.isfinite(y):
+                    yaw = y
+                else:
+                    self.count("non_finite")
+            except AskError as e:
+                self.count(e.kind)
+        return Facts(fam, arm, yaw, approached, self.gate.since_hand <= HAND_RECENT_TICKS,
                      bool(step.get("clear_region")), bool(step.get("positions")), bool(step.get("aside_region")))
 
     def decide(self, task, verdict, att, history, sensors, frames, stage):
         verdict, att = verdict or {}, att or {}
-        self.desc = None   # the current step's regions and object
         reason = att.get("reason") or verdict.get("reason") or ""
         t0, t1 = att.get("t0"), att.get("t1")
         instant = t0 is not None and t1 is not None and float(t1) - float(t0) < INSTANT_S
         f = classify(reason, str(stage or ""), instant)
-        fam = self.family()
-        x = self.facts(verdict, fam)
-        p = plan(f, x, self.mem)
-        ctx = Ctx(self.call, self.describe(), self.filters, self.state, self.task_mod)
+        try:
+            x = self.facts(verdict)
+        except AskError as e:   # no description: no answer (logged, counted), never "a routine of no family"
+            self.count(e.kind)
+            log.warning("decide: %s", e)
+            return None
+        self.run_decisions += 1
+        p = budget(f) if self.run_decisions > MAX_RUN_DECISIONS else plan(f, x, self.mem)
         out = {"action": p.action, "reflex": p.reflex, "confident": p.confident, "p": None}
-        run = run_for(p, f, x, self.mem, ctx)
+        ctx = Ctx(self.call, self.desc, self.filters, self.state, self.mem, self.task_mod, self.step_index)
+        run = run_for(p, f, x, ctx, self.count)
         if run is not None:
             out["run"] = run
         return out

@@ -2,7 +2,8 @@
 # CI steps (Roadrunner runs them inside ci-dagger's rust container; they run the same on any x86_64 Linux box).
 #
 #   bash ops/ci.sh check   fmt, clippy at max, workspace tests, vocabulary, PTX current; then the native extension,
-#                          the shim tests and the decision replay on the committed train fixture
+#                          the shim tests, the decision replay on the committed train fixture and the generic
+#                          library's Python tests (python/tests: the Python build, and the compiled one through the shim)
 #   bash ops/ci.sh wheel   the stamped x86_64 extension (ops/build-ext.sh), its glibc floor and an import
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,6 +25,7 @@ case "${1:-}" in
     step backbone;   python3 ops/fetch-backbone.py "$w/models/resnet18.safetensors"
     step shim;       JL_SHIM="$w/shim" JL_MODELS="$w/models" python3 -m unittest ops/tests/test_shim.py -v
     step replay;     python3 ops/tests/replay.py --fixture ops/tests/fixtures/replay --models "$w/models" --shim "$w/shim"
+    step generic;    JL_SHIM="$w/shim" JL_MODELS="$w/models" python3 -m pytest -q python/tests
     ;;
   wheel)
     step zig;        python3 -m pip install --quiet --break-system-packages ziglang==0.17.0

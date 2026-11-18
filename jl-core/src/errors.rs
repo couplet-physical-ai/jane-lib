@@ -7,9 +7,9 @@
 //!
 //! Who counts what (each event once):
 //! - the shim (`jane_lib.Library.take_errors()`): a panic at the boundary, a hook argument it cannot read (`input`), a
-//!   hook that returned an error (by the error's kind), a hook that found the library busy, and every routine call
-//!   that failed on its way through the shim's routine (`bridge`: the routine raised or answered an error; `wire`: a
-//!   reply it could not decode);
+//!   hook that returned an error (by the error's kind, except `bridge` / `wire`, counted where they happened), a hook
+//!   that found the library busy, and every routine call that failed on its way through the shim's routine (`bridge`:
+//!   the routine raised or answered an error; `wire`: a reply it could not decode);
 //! - the library ([`crate::Library::take_errors`]): only what the shim cannot see, i.e. errors it handled itself and
 //!   answered anyway (a checker failure it fell back from, an `unexpected_reply` from [`crate::Routine::ask`]). A
 //!   library never counts a routine error it got back from the routine: the shim already did.

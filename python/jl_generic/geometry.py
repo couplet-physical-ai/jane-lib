@@ -6,6 +6,7 @@ Python and the compiled builds give the same answers on the same points.
 """
 from __future__ import annotations
 
+import base64
 import math
 from dataclasses import dataclass
 
@@ -13,11 +14,15 @@ import numpy as np
 
 PLANE_TOL = 0.003      # m: inlier distance of the plane fit
 PLANE_ROUNDS = 64      # three-point hypotheses
+PLANE_SAMPLE_PTS = 2000  # a hypothesis is counted on every k-th point; the best one's inliers come from all points
 SPHERE_CELL = 0.004    # m: grid cell of the blob split above the support
 SPHERE_MIN_PTS = 20
 SPHERE_RMS = 0.0015    # m
 SPOT_CELL = 0.005      # m: occupancy grid of the free-spot search
 SPOT_HEIGHT = 0.008    # m above the support counts as occupied
+SPHERE_ABOVE = (0.003, 0.05)   # m: a sphere search keeps points this far above the support plane
+SIZE_HEIGHT_FRAC, SIZE_HEIGHT_MIN = 0.3, 0.01   # relaxed size match: height tolerance (fraction, or m if larger)
+SIZE_FACE_SLACK = 0.03         # m: relaxed size match: the top face may exceed the size's by this much
 
 
 class Lcg:
@@ -49,15 +54,48 @@ class Sphere:
     rms: float
 
 
-def _plane_from(a, b, c):
-    n = np.cross(b - a, c - a)
-    k = float(np.linalg.norm(n))
+def _dot(a, b) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _plane_from(p1, p2, p3):
+    p1, p2, p3 = (tuple(float(v) for v in p) for p in (p1, p2, p3))
+    u = (p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2])
+    v = (p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2])
+    c = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+    k = math.sqrt(_dot(c, c))
     if k < 1e-12:
         return None
-    n = n / k
-    if n[2] < 0:
-        n = -n
-    return n, -float(n @ a)
+    sign = -1.0 if c[2] < 0.0 else 1.0
+    n = (sign * c[0] / k, sign * c[1] / k, sign * c[2] / k)
+    return n, -_dot(n, p1)
+
+
+def _height(P: np.ndarray, plane: Plane) -> np.ndarray:
+    """Signed height of every point above a plane, in the same order of operations as the compiled build."""
+    n = plane.normal
+    return P[:, 0] * n[0] + P[:, 1] * n[1] + P[:, 2] * n[2] + plane.d
+
+
+def _off_plane(P: np.ndarray, n, d: float) -> np.ndarray:
+    """|n . p + d| per point, in the same order of operations as the compiled build."""
+    return np.abs(P[:, 0] * n[0] + P[:, 1] * n[1] + P[:, 2] * n[2] + d)
+
+
+def unpack_points(v) -> np.ndarray:
+    """A point cloud from the wire: a list of [x, y, z], or packed {"f32le": base64 over little-endian float32 x, y, z}.
+    A malformed pack raises ValueError (never an empty cloud)."""
+    if isinstance(v, dict):
+        if set(v) != {"f32le"}:
+            raise ValueError(f"packed points: unexpected keys {sorted(v)}")
+        raw = base64.b64decode(v["f32le"], validate=True)
+        if len(raw) % 12:
+            raise ValueError(f"packed points: {len(raw)} bytes is not a whole number of points")
+        a = np.frombuffer(raw, "<f4").astype(float).reshape(-1, 3)
+        if not np.isfinite(a).all():
+            raise ValueError("packed points: a coordinate is not finite")
+        return a
+    return np.asarray(v or [], float).reshape(-1, 3)
 
 
 def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
@@ -70,17 +108,18 @@ def fit_plane(pts: np.ndarray, max_tilt_deg: float = 20.0) -> Plane | None:
     rng = Lcg()
     cos_max = math.cos(math.radians(max_tilt_deg))
     best, best_n = None, 0
+    S = P[::max(1, -(-n_pts // PLANE_SAMPLE_PTS))]
     for _ in range(PLANE_ROUNDS):
         i, j, k = rng.below(n_pts), rng.below(n_pts), rng.below(n_pts)
         h = _plane_from(P[i], P[j], P[k])
         if h is None or h[0][2] < cos_max:
             continue
-        cnt = int(np.count_nonzero(np.abs(P @ h[0] + h[1]) < PLANE_TOL))
+        cnt = int(np.count_nonzero(_off_plane(S, h[0], h[1]) < PLANE_TOL))
         if cnt > best_n:
             best, best_n = h, cnt
     if best is None:
         return None
-    inl = P[np.abs(P @ best[0] + best[1]) < PLANE_TOL]
+    inl = P[_off_plane(P, best[0], best[1]) < PLANE_TOL]
     A = np.hstack([inl[:, :2], np.ones((len(inl), 1))])
     try:
         a, b, c = np.linalg.solve(A.T @ A, A.T @ inl[:, 2])
@@ -152,8 +191,8 @@ def find_spheres(pts: np.ndarray, plane: Plane | None, rmin: float, rmax: float,
     ``exclude``: squares ((x, y), half) whose points are ignored. Best (most points) first."""
     P = np.asarray(pts, float).reshape(-1, 3)
     if plane is not None and len(P):
-        h = P @ np.asarray(plane.normal) + plane.d
-        P = P[(h > 0.003) & (h < 0.05)]
+        h = _height(P, plane)
+        P = P[(h > SPHERE_ABOVE[0]) & (h < SPHERE_ABOVE[1])]
     for (ex, ey), eh in exclude or ():
         P = P[~((np.abs(P[:, 0] - ex) < eh) & (np.abs(P[:, 1] - ey) < eh))]
     if len(P) < SPHERE_MIN_PTS:
@@ -195,7 +234,7 @@ def free_spots(pts: np.ndarray, plane: Plane | None, center_xy, half_xy, footpri
         ix = np.floor((P[:, 0] - (cx - hx)) / SPOT_CELL).astype(np.int64)
         iy = np.floor((P[:, 1] - (cy - hy)) / SPOT_CELL).astype(np.int64)
         ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
-        h = (P @ np.asarray(plane.normal) + plane.d) if plane is not None else np.zeros(len(P))
+        h = _height(P, plane) if plane is not None else np.zeros(len(P))
         seen[ix[ok], iy[ok]] = True
         bad = ok & (np.abs(h) > SPOT_HEIGHT)
         occ[ix[bad], iy[bad]] = True
@@ -219,7 +258,7 @@ def free_spots(pts: np.ndarray, plane: Plane | None, center_xy, half_xy, footpri
     out: list[tuple[float, float]] = []
     for _, x, y in cand:
         if all(math.hypot(x - a, y - b) >= footprint for a, b in out):
-            out.append((round(x * 1e4) / 1e4, round(y * 1e4) / 1e4))
+            out.append((round4(x), round4(y)))
         if len(out) >= n:
             break
     return out
@@ -232,23 +271,45 @@ def size_distance(item: dict, size, faces) -> float:
     for hk in faces:
         hgt = float(size[hk])
         rest = sorted((float(size[j]) for j in range(3) if j != hk), reverse=True)
-        if abs(item["height"] - hgt) > max(0.01, 0.3 * hgt):
+        if abs(item["height"] - hgt) > max(SIZE_HEIGHT_MIN, SIZE_HEIGHT_FRAC * hgt):
             continue
-        if item["major"] > rest[0] + 0.03 or item["minor"] > rest[1] + 0.03:
+        if item["major"] > rest[0] + SIZE_FACE_SLACK or item["minor"] > rest[1] + SIZE_FACE_SLACK:
             continue
         d = abs(item["height"] - hgt) + 0.5 * (abs(item["major"] - rest[0]) + abs(item["minor"] - rest[1]))
         best = min(best, d)
     return best
 
 
-def blockers(target: dict, items: list[dict], min_height: float) -> list[dict]:
-    """Items standing between the robot's side of the bench and ``target`` (up to 15 cm in front of it, within 7 cm
-    aside) and taller than ``min_height``; nearest the target first."""
+BLOCK_AHEAD = 0.15     # m: a blocking item is at most this far in front of the target
+BLOCK_ASIDE = 0.07     # m: ... and at most this far aside
+BLOCK_MAX_H = 0.35     # m: taller, it is not an item (a post, a wall)
+
+
+def round4(x: float) -> float:
+    """Rounded to 0.1 mm (ties to even, as the Rust build)."""
+    return round(x * 1e4) / 1e4
+
+
+def toward_robot(target: dict, robot) -> tuple[float, float]:
+    """The unit direction from ``target`` towards the robot (``robot``: where it stands, world x, y); without one, the
+    bench's own layout (the robot at -x)."""
+    if robot is None:
+        return (-1.0, 0.0)
+    vx, vy = robot[0] - target["center"][0], robot[1] - target["center"][1]
+    n = math.sqrt(vx * vx + vy * vy)
+    return (vx / n, vy / n) if math.isfinite(n) and n > 1e-9 else (-1.0, 0.0)
+
+
+def blockers(target: dict, items: list[dict], min_height: float, robot=None) -> list[dict]:
+    """Items standing between the robot and ``target`` (up to BLOCK_AHEAD in front of it towards the robot, within
+    BLOCK_ASIDE aside) and taller than ``min_height``; nearest the target first."""
+    ux, uy = toward_robot(target, robot)
     out = []
-    tx, ty = target["center"][0], target["center"][1]
     for it in items:
-        dx, dy = tx - it["center"][0], ty - it["center"][1]
-        if it is not target and it["height"] >= min_height and 0.0 < dx < 0.15 and abs(dy) < 0.07 and it["height"] <= 0.35:
-            out.append(it)
-    out.sort(key=lambda it: -it["center"][0])
-    return out
+        dx, dy = it["center"][0] - target["center"][0], it["center"][1] - target["center"][1]
+        along, across = dx * ux + dy * uy, abs(dx * uy - dy * ux)
+        if it["height"] >= min_height and 0.0 < along < BLOCK_AHEAD and across < BLOCK_ASIDE \
+                and it["height"] <= BLOCK_MAX_H:
+            out.append((along, it))
+    out.sort(key=lambda t: t[0])
+    return [it for _, it in out]

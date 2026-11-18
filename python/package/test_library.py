@@ -1,4 +1,4 @@
-"""Checks of the round-1 library: it loads, and a decision point gets a typed answer through the bridge.
+"""Checks of the generic library (either build): it loads, and a decision point gets a typed answer through the bridge.
 
 A stand-in supervisor with a routine of no known family: every decision is a supervisor action, nothing moves.
 """

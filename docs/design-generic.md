@@ -1,7 +1,7 @@
 # The generic skill library (jl v1): design
 
-Status: design, written before the code; the code follows it (`jl-skills`, `jl-tasks/*`, and the Python build of
-the same design, `python/generic/`).
+Status: design, written before the code and kept in line with it (`jl-skills`, `jl-tasks/*`, and the Python build of
+the same design, `python/jl_generic/` with its task modules in `python/jl_tasks/`). Updated after review pass 1.
 
 ## 1. What it is for
 
@@ -13,7 +13,7 @@ pick-and-place task the full skill set, from what any routine and any work order
 - **recovery strategies** that work on any task (look again, other arm, regrasp, yaw-window exclusion, re-plan to
   what is observed, clear the spot, another spot, check the place first, wait for a clear work area);
 - **geometry** (plane and sphere fits, box items from a height map, a free-spot search);
-- a **learned hand checker** (frozen ResNet-18 features and a logistic head, run in candle from safetensors);
+- a **learned hand checker** (frozen ResNet-18 features and a logistic head, read from safetensors);
 - **task modules** that declare only what is specific to a task. A task with no module gets everything generic.
 
 It is built from the training shift logs, the lab's frozen routine code, the routine kit's API and general robotics
@@ -24,7 +24,7 @@ practice. Nothing in it is tuned on a task it has not trained on.
 At a decision point (`decide`): the task id, the routine's verdict (its failure text, the arm it used), the attempt
 record and the history of earlier attempts, the cameras (`top`, `wrist_l`, `wrist_r`) and the sensor block (gripper
 opening, effort, closed-on-object and moving flags per arm), and the routine's caption. Through the routine bridge
-(section 9) it can read the routine's notes, its object model, its taught regions, points from a camera, and the
+(section 9) it can read what the routine's notes say of the last attempt, its object model, its taught regions, points from a camera, and the
 routine's own looks; it can change the routine's parameters for the next attempt and run the routine's own looking
 and clearing moves.
 
@@ -133,7 +133,9 @@ should end quickly instead of spending the attempt budget.
 | `CheckPlace` | RETRY_STAGE or GIVE_UP | a second view of the place (wrist camera); if the object is there, the next attempt reports the step done instead of redoing it (box), or the run stops early (sphere: the routine has no way to report it) | both |
 | `WaitClear` | WAIT_CLEAR | none (the supervisor holds until no hand is seen) | both |
 | `Settle` | RETRY_STAGE | none; a transient sensing fault or a routine error gets one plain retry | both |
-| `GiveUp` | GIVE_UP | none | both |
+
+After the last strategy of a ladder the planner gives up (GIVE_UP; a give-up is not a strategy and carries no
+recovery code).
 
 Every recovery runs after the supervisor's back-off and before the next attempt. It only plans, looks, adjusts the
 routine's parameters or runs the routine's own looking and clearing primitives (through the routine's own planner and
@@ -141,37 +143,57 @@ checks); it never commands a joint.
 
 ## 5. Ladders and bounded memory
 
-Each failure class has an ordered ladder. At a decision point the library takes the first strategy of the class's
-ladder that (1) the routine family supports, (2) has not already been tried for this class, and (3) is not an
-identical retry of a strategy that already failed (same strategy, same arm, same yaw window, same spot). When nothing
-is left, it gives up. Counters are bounded by construction (jl-core `bounded::Limit`, `NoRepeat`), so every ladder
-reaches GIVE_UP in a bounded number of decisions; the supervisor's own budget (three attempts with motion, three
-looks) bounds the rest.
+Each failure class (stage and cause; for an occupied place, also what took it) has an ordered ladder. At a decision
+point the library takes the first strategy of the class's ladder that (1) the routine family supports, (2) has not
+already been tried for this class, and (3) is not an identical retry of a strategy that already failed (same strategy,
+same arm, same yaw window). When nothing is left, it gives up. Counters and lists are bounded by construction (jl-core
+`bounded::Limit`, `NoRepeat`, and a bounded list for yaw windows and skipped positions), so every ladder gives up in
+a bounded number of decisions; the supervisor's own budget (three attempts with motion, three looks) bounds the rest.
 
-| class | ladder |
+**The memory belongs to a step.** A multi-step order (box routines) gets a fresh memory, a fresh candidate filter set
+and a fresh grip-depth note whenever the routine's step changes (the step index of `Describe`); what step 1 tried does
+not starve step 2's ladders, and step 1's spots, yaw windows or skipped positions never reach step 2. A filter set
+carries its step, and the bridge applies it only while the routine is at that step. Per step: 8 decisions, the ninth
+gives up; per run: 24.
+
+| class | ladder (then give up) |
 |---|---|
-| perception-miss / NotSeen | CheckPlace (only after a verify or place failure) → LookAgain(0.13 m) → WristLook → GiveUp |
-| perception-miss / PartlySeen | WristLook → ClearWay → GiveUp |
-| reach / NoIk, NoPath | Regrasp → OtherSpot → ClearWay → LookAgain → GiveUp (at most 2 decisions: 0 of 31 recovered in the logs) |
-| approach / any | YawWindow(50°) → OtherArm → Regrasp → GiveUp |
-| grasp / FixtureBlocked | LookAgain → GiveUp |
-| grasp / Missed, OffAim | Regrasp → LookAgain → Regrasp{deeper} → GiveUp |
-| lift / Slipped | Regrasp{deeper} + LookAgain → GiveUp |
-| transport / any | OtherSpot → OtherArm → GiveUp |
-| place / NoIk, NoPath, NoStraightLine | OtherSpot → OtherArm → GiveUp |
-| place / Occupied | ClearSpot → OtherSpot → GiveUp |
-| verify / NotVerified | CheckPlace → LookAgain → GiveUp |
-| collision / Stopped | WaitClear (a hand was seen in the last 3 s) → LookAgain → OtherArm → GiveUp |
-| any / Capacity | OtherArm → YawWindow → GiveUp |
-| any / RoutineError, Unknown | Settle → LookAgain → GiveUp |
+| perception-miss / NotSeen | CheckPlace (only after a verify, place or transport failure) → LookAgain(0.13 m) → WristLook |
+| perception-miss / PartlySeen | WristLook → ClearWay → LookAgain |
+| approach / NoPath, NoStraightLine, NoIk, StartInCollision | YawWindow(50°) → OtherArm → Regrasp |
+| grasp / same | YawWindow → OtherArm |
+| lift / same | OtherArm → Regrasp |
+| transport, place / same | OtherSpot → OtherArm |
+| verify / same | CheckPlace |
+| perception-miss / same | LookAgain |
+| reach / same | Regrasp → ClearWay → LookAgain |
+| collision / same | Settle |
+| any / Capacity | OtherArm → YawWindow |
+| any / Stopped | LookAgain → OtherArm |
+| any / Missed, OffAim | Regrasp → LookAgain → Regrasp{deeper} |
+| any / Slipped | Regrasp{deeper} → LookAgain |
+| any / FixtureBlocked | LookAgain |
+| any / Occupied | ClearSpot → OtherSpot |
+| any / NotVerified | CheckPlace → LookAgain |
+| any / RoutineError, Unknown | Settle → LookAgain |
 
-`default_decide` (no answer at all) is one plain retry, then give up.
+A hand seen in the last 3 s (9 monitor ticks) puts WaitClear first, once per step. `default_decide` (no answer at
+all) is one plain retry, then give up.
+
+**Errors.** A routine that cannot describe itself gets no decision (the hook returns the error: no answer, logged
+and counted), never a decision for "a routine of no known family". A failed or mismatched request for the last
+attempt or the arm's pose leaves that fact unknown. A recovery whose request fails ends there with a report
+`{"strategy", "error": kind, "text"}`, never as "nothing found". Every error is counted once by kind (`checker`,
+`non_finite`, `panic`, `bridge`, `wire`, `unexpected_reply`, `input`, `busy`; `take_errors`): in the compiled build
+the shim counts what passes through it (a failed routine call, a hook's error, a panic) and the library what only it
+sees (a checker failure it answered past, a reply of another kind, a measurement that is not finite); the Python
+build counts all of it itself.
 
 ## 6. How a never-seen task is served
 
 1. `make(sup)` builds the library; the task id selects a task module if one exists, else the generic profile.
-2. On the first hook call the library asks the bridge to `Describe` the routine: its family, object model, regions,
-   steps and the work order's text. The generic profile is built from that (object kind and size, which regions exist,
+2. At every decision point the library asks the bridge to `Describe` the routine: its family, object model, regions,
+   current step and the work order's text. The generic profile is built from that (object kind and size, which regions exist,
    whether the place has positions, a clear region or a check region).
 3. The monitor and hold questions go to the hand checker (section 8) on the top frame.
 4. At a decision point the adapter classifies the failure, the ladder picks a strategy, and the recovery code is
@@ -191,21 +213,31 @@ looks) bounds the rest.
 - **Box items:** a height map of the region above the support, cells split at height steps, connected components,
   the top face's minimum-area box (yaw by 2° steps), matched to the item master on any allowed face with a relaxed
   tolerance (a partial top face is allowed when it is the only candidate at the item's height).
-- **Free-spot search:** an occupancy grid of the place region (cells more than 8 mm above the support), a distance
-  transform, and the free cells whose clearance exceeds the item's footprint radius plus a margin, ordered by distance
-  to the region centre and thinned to one spot per footprint.
+- **Free-spot search:** an occupancy grid of the place region (cells more than 8 mm above or below the support, and
+  cells no camera point fell in), and the free cells farther than the item's footprint radius plus a margin from every
+  occupied cell and from the region's border (only the cells within the footprint's reach are checked), ordered by
+  distance to the region centre and thinned to one spot per footprint.
+- **Blocking items:** the items between the target and the robot (the direction from the target to the midpoint of
+  the arm bases, from `Describe`; without it the bench's own layout, robot at -x), up to 15 cm ahead and 7 cm aside.
 
 ## 8. The learned hand checker
 
 - Model: the torchvision ResNet-18 ImageNet weights (frozen, converted once to safetensors) and the round-1 logistic
   head trained on the training pool's hand labels (`hand.json`: 512 weights, intercept, band). Input: the top frame,
   short side 224, ImageNet normalisation, no crop.
-- Rust runs it in candle; Python runs it in torch. A parity test runs both on the same frames.
+- Rust runs it from safetensors directly (jl-skills `checker`, on the GPU through jl-gpu when one is usable); Python
+  runs it in torch. Both choose the device the same way (`JL_CHECKER_DEVICE`: `auto` = the GPU when usable, else the
+  CPU; `cpu`; `gpu`), so on one machine the two builds differ in language only, and both record it in their version
+  (`generic-rs-2+gpu`, `generic-py-2+gpu`). A parity test runs both on the same frames.
+- A checker that cannot answer (a malformed frame, a model error, a value that is not finite) gives no answer, never a
+  clear one, and the error is counted.
 - **Scene-relative gate.** A head trained on one bench can read a new bench's background as "hand". The checker
-  therefore keeps a running minimum `b` of its raw probability over the last 30 ticks (about 10 s), capped at 0.6, and
-  reports `hand = (p - b) / (1 - b)`. On the training logs `b` stays near 0, so the answers are the round-1 answers
-  (1 false tick in 14,778 on runs without a hand); on an unfamiliar bench a constant bias is removed, while a hand
-  entering the view still rises above it.
+  therefore keeps a running minimum `b` of its raw probability over the last 30 ticks it learned from (capped at 0.3,
+  once 5 are in) and reports `hand = (p - b) / (1 - b)`. It learns only from monitor ticks (never from a hold) whose
+  gated answer is below 0.65 and that come more than 9 ticks after a hand was seen: a hand that stays in view, or is
+  there from the start, is never learned as background. On the training logs `b` stays near 0, so the answers are the
+  round-1 answers (1 false tick in 14,778 on runs without a hand); on an unfamiliar bench a constant bias up to 0.3 is
+  removed, while a hand entering the view still rises above it.
 - Answers: a sure answer or none. Below the band's low edge (0.05): no hand (CONTINUE). At or above 0.65 (the
   supervisor's hand gate): a hand (PAUSE, P(PAUSE) = hand). In between: no answer. The reason is the supervisor's
   semantics: with no slower layer it applies an unsure answer like a sure one, and an unsure hand of 0.3-0.65 during a
@@ -213,21 +245,31 @@ looks) bounds the rest.
   layer it is asked instead. ABORT_STAGE is never answered (the logs hold too few aborts to learn from).
 - On the training logs (P4a, 366 runs without a person's hand, 14,778 ticks): r1's raw answers and the gated ones
   both put 0.05 % of ticks in 0.3-0.65 and 1 tick at a sure hand; hold ticks that keep the arm waiting: 0 of 721 for
-  both. On the 37 runs with a hand: 6 runs reach a sure hand for both; hold ticks that keep waiting: r1 15 of 175,
-  generic 6 of 175 (unsure ones no longer hold).
+  both. On the 37 runs with a hand (2,544 ticks): 21 ticks at a sure hand and 6 runs reaching one, for both; hold
+  ticks that keep waiting: r1 15 of 175, generic 8 of 175 (unsure ones no longer hold); generic gives no answer on
+  2.75 % of those ticks.
 - No other learned checker: the object checks are geometric (section 7).
 
 ## 9. The routine bridge
 
 `bridge.py` (shipped in the library dir) is a pure adapter: it turns a typed request into calls on the routine
 instance and returns what the routine reports. It holds no decisions, thresholds or retries, and it is the only place
-where routine API names appear. Requests and replies are exhaustive enums in jl-core (`RoutineRequest`,
-`RoutineReply`); JSON exists only on the wire inside the shim.
+where routine API names (and the routine's note vocabulary) appear. Each request is a jl-core type paired with its
+reply type (`Request`, `Routine::ask`); a reply of another kind is one `unexpected_reply` error. JSON exists only on
+the wire inside the shim.
 
-Requests: `Describe`, `Notes`, `ArmPose`, `Points` (a camera's points inside a region box, thinned), `LookItems`,
-`WristLook`, `LookBehind`, `VerifyPlace`, `PlaceLeftover`, `PlaceOccupant`, `SetRegionHalf`, `SetObject`,
-`SetGripDepth`, `SetFilters` (data the routine's candidate choices are filtered by: yaw windows, arm order, excluded
-and extra place spots, a target hint, skipped positions, step already done), `PushAside`, `MoveAside`, `Relocate`.
+Requests: `Describe` (family, object model, regions, current step, cameras, work order, where the robot stands),
+`LastAttempt` (the arm moved last and whether a pre-grasp was planned), `ArmPose`, `Points` (a camera's points inside
+a region box, thinned), `Look`, `WristLook`, `LookBehind`, `VerifyPlace`, `PlaceLeftover`, `PlaceOccupant`,
+`SetRegionHalf`, `SetObject`, `SetGripDepth`, `SetFilters` (data the routine's candidate choices are filtered by: the
+step it was made for, yaw windows, arm order, excluded and preferred place spots, a target hint, pick and drop zones,
+skipped positions), `MarkSearchRegion`, `MarkStepDone` (a second view saw the step done: the routine reports it done
+on its next attempt there, with a note), `PushAside`, `MoveAside`, `Relocate`.
+
+The filters are laid over the routine's own candidate lists, each falling back to the routine's own result when a
+filter would leave nothing or applying it fails; the bridge never raises into the routine. "Arm first" runs the
+routine's own arm choice with only that arm, then as it is. A box step's fixed positions are kept per step: a step
+that had none is never given any.
 
 `AskLook` (wire op `ask_look`, D61) asks the look skill a typed question (`LookQuestion`, the names of the skill's
 question enum) and gets a `LookAnswer`: a `LookChoice` from that question's closed set (or `Text` for `label`), its
@@ -248,16 +290,28 @@ A task module declares, and decides nothing:
 
 ## 11. One design, two builds
 
-- **generic-rs:** `jl-skills` (`failures`, `memory`, `ladder`, `recover`, `geometry`, `checker`, `library`) and
-  `jl-tasks/p4a`, linked by the shim's `make_generic(sup, bridge, models_dir)`.
-- **generic-py:** the same modules in Python (`python/generic/`), loaded by `rK.py` exactly like the round-1 library.
-- Both use the same `bridge.py` and the same `models/`. The replay check requires both builds to give the same
-  decision (action, strategy, parameters) on every recorded decision point.
+- **generic-rs:** `jl-skills` (`failures`, `ladder` with the memory, `recover`, `geometry`, `checker`, `library`,
+  `tasks`) and the task modules (`jl-tasks/*`, gathered by `jl-tasks/registry`), linked by the shim's
+  `make_generic(sup, bridge, models_dir)`. Package entry: `python/package/generic_rs.py`.
+- **generic-py:** the same modules in Python (`python/jl_generic/`, task modules in `python/jl_tasks/`). Package entry:
+  `python/package/generic_py.py`.
+- Both packages install their entry as `library/r1.py` (the slot the supervisor loads a bench library from) and use
+  the same `bridge.py` and the same `models/`. The checks require both builds to give the same decision (action,
+  strategy, confidence), the same requests and the same recovery report on every case.
 
 ## 12. Checks
 
 - **Decision replay** on the training shift logs: every recorded decision point (failure text, notes, history) goes
   through the adapter and the ladder of both builds; they must agree, every point must classify, and every ladder
-  must reach GIVE_UP within its bound when the same failure repeats.
+  must give up within its bound when the same failure repeats (`jl-skills/tests/replay.rs`, `python/replay.py`).
+- **Scripted cases** (`python/make_recovery_cases.py` -> `jl-skills/tests/decide.rs`): both families, a multi-step
+  order, failing and mismatched requests; the decisions, the requests sent, the recovery reports and the error counts
+  of both builds must be identical.
+- **Hooks on stand-ins** (`jl-skills/tests/decide.rs`, `python/tests/`): monitor and hold on frame sequences (a hand
+  that stays, a hand at the start, an unfamiliar bench, a failing checker), each step starting fresh, errors counted;
+  the bridge's per-step positions and filters and its fallbacks.
+- **Through the shim** (`python/tests/test_shim_parity.py`, with the built extension): the compiled build loaded by
+  `jane_lib.make_generic` gives the Python build's decisions, requests, recovery reports and error counts on the same
+  scripted cases.
 - **One live run** of the P4a procedure through the shim, the Rust build loaded by `rK.py`.
 - **Speed:** p95 per decision under 5 ms excluding the hand checker's network; measured and reported.

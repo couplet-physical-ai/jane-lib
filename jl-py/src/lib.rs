@@ -39,10 +39,11 @@ type Factory = Box<dyn Fn() -> Result<BoxedLibrary, LibraryError> + Send + Sync>
 /// `jane_lib.ERROR_KINDS`, jl-core's `ErrorKind`):
 /// - `panic`: the library panicked (caught here; the library is rebuilt fresh and `resets` counts it);
 /// - `input`: a hook argument the shim cannot read (frames that are not images);
-/// - the hook's own error, by its kind (`checker`, `non_finite`, `bridge`, `wire`, `unexpected_reply`, `input`);
+/// - the hook's own error, by its kind (`checker`, `non_finite`, `unexpected_reply`, `input`);
 /// - `busy`: a hook that arrived while another held the library (a monitor tick from inside a decision's routine
 ///   calls) gets no answer at once instead of waiting (a held guard cannot cross a released interpreter lock);
-/// - `bridge` / `wire`: every routine call that failed through this library's routine views or recovery code;
+/// - `bridge` / `wire`: every routine call that failed through this library's routine views or recovery code,
+///   counted once there (a hook that then returns that error adds nothing);
 /// - and the library's own counts (`Library::take_errors`: failures it handled and answered anyway).
 ///
 /// The first failure of each kind is also logged (`logging` channel `jane_lib`, warning). `default_decide` always
@@ -189,9 +190,13 @@ impl PyLibrary {
         PyRoutine::new(self.sup.clone_ref(py), self.link.clone_ref(py))
     }
 
-    /// Counts a failure and logs the first of its kind.
+    /// Counts a failure and logs the first of its kind. A routine failure (`bridge`, `wire`) is counted where it
+    /// happened, by the routine view the library called (every routine call goes through one), so a hook that
+    /// returns it is not counted a second time.
     fn failed(&self, py: Python<'_>, what: &str, f: &Failure) {
-        self.link.count(f.kind);
+        if !matches!(f.kind, ErrorKind::Bridge | ErrorKind::Wire) {
+            self.link.count(f.kind);
+        }
         let first = {
             let mut seen = self.logged.lock().unwrap_or_else(PoisonError::into_inner);
             let first = !seen.contains(&f.kind);

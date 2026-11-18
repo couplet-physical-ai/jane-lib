@@ -1,5 +1,6 @@
-"""Recovery strategies, the per-class ladders, the bounded memory of one procedure run, and the planner that picks the
-next strategy. Pure: no routine, no camera; the recovery code that carries a plan out is in recover.py."""
+"""Recovery strategies, the per-class ladders, the bounded memory of one step, and the planner that picks the next
+strategy. Pure: no routine, no camera; the recovery code that carries a plan out is in recover.py. The library starts a
+fresh memory when the routine's step changes (one-step routines keep one memory for the run)."""
 from __future__ import annotations
 
 import enum
@@ -8,10 +9,14 @@ from dataclasses import dataclass, field
 
 from .failures import Cause, Failure, Occupancy, Stage
 
-MAX_DECISIONS = 8            # decisions per run; the next one gives up
+MAX_DECISIONS = 8            # decisions per step; the next one gives up
+MAX_RUN_DECISIONS = 24       # decisions per run (every step together); the next one gives up
 MAX_YAW_WINDOWS = 2          # yaw windows per arm
-YAW_WINDOW_HALF = math.radians(50.0)
+MAX_SKIPS = 4                # fixed place positions skipped at most
 HAND_RECENT_TICKS = 9        # monitor ticks (about 3 s) after a hand was seen
+GRIP_STEP = 0.01             # m of grip depth added per deeper regrasp
+GRIP_EXTRA_MAX = 0.02        # m: its cap
+YAW_BUCKET_DEG = 30.0        # yaw buckets that tell one yaw window from another
 
 
 class Family(enum.Enum):
@@ -110,7 +115,7 @@ class Facts:
 
 @dataclass
 class Memory:
-    """What one run has tried. Every counter is bounded; nothing is tried twice for the same class."""
+    """What one step has tried. Every counter is bounded; nothing is tried twice for the same class."""
     decisions: int = 0
     tried: set = field(default_factory=set)            # (class key, strategy)
     waited: bool = False
@@ -167,10 +172,15 @@ def _applicable(s: Strategy, f: Failure, x: Facts, m: Memory) -> bool:
 
 def _key(s: Strategy, f: Failure, x: Facts) -> tuple:
     if s is S.YAW_WINDOW:   # another window is a different retry
-        return (f.key(), s, x.arm, round(math.degrees(x.arm_yaw or 0.0) / 30.0))
+        return (f.class_key(), s, x.arm, round(math.degrees(x.arm_yaw or 0.0) / YAW_BUCKET_DEG))
     if s is S.CLEAR_SPOT and f.occupancy is Occupancy.POSITION_TAKEN:
-        return (f.key(), s, f.occupancy)  # skipping a position may repeat for the next position (bounded below)
-    return (f.key(), s)
+        return (f.class_key(), s)  # skipping a position may repeat for the next position (bounded below)
+    return (f.class_key(), s)
+
+
+def budget(f: Failure) -> Plan:
+    """A give-up because a decision budget is used."""
+    return Plan(S.GIVE_UP, "GIVE_UP", f.key(), False, "decision budget used")
 
 
 def plan(f: Failure, x: Facts, m: Memory) -> Plan:
@@ -179,7 +189,7 @@ def plan(f: Failure, x: Facts, m: Memory) -> Plan:
     m.decisions += 1
     key = f.key()
     if m.decisions > MAX_DECISIONS:
-        return Plan(S.GIVE_UP, "GIVE_UP", key, False, "decision budget used")
+        return budget(f)
     if m.place_seen:
         m.last_stage = f.stage
         return Plan(S.GIVE_UP, "GIVE_UP", key, True, "the item was seen in its place")
@@ -192,7 +202,7 @@ def plan(f: Failure, x: Facts, m: Memory) -> Plan:
             continue
         k = _key(s, f, x)
         if s is not S.GIVE_UP and k in m.tried:
-            if not (s is S.CLEAR_SPOT and f.occupancy is Occupancy.POSITION_TAKEN and len(m.skip_positions) < 4):
+            if not (s is S.CLEAR_SPOT and f.occupancy is Occupancy.POSITION_TAKEN and len(m.skip_positions) < MAX_SKIPS):
                 continue
         m.tried.add(k)
         out = s
@@ -207,7 +217,7 @@ def plan(f: Failure, x: Facts, m: Memory) -> Plan:
     elif out is S.YAW_WINDOW:
         m.yaw_windows.append((x.arm, float(x.arm_yaw)))
     elif out is S.REGRASP_DEEPER:
-        m.grip_extra = min(0.02, m.grip_extra + 0.01)
+        m.grip_extra = min(m.grip_extra + GRIP_STEP, GRIP_EXTRA_MAX)
     elif out is S.CLEAR_SPOT and f.occupancy is Occupancy.POSITION_TAKEN:
         m.skip_positions.append(len(m.skip_positions))
     return Plan(out, ACTION[out], key, True)

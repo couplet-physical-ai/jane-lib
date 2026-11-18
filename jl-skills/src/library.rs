@@ -1,156 +1,228 @@
 //! The generic bench library: the five hooks the supervisor calls, for any pick-and-place routine.
 //!
 //! monitor / hold: a hand model on the top frame, through a bench-relative gate ([`Gate`]); a sure answer or none (an
-//! unsure hand would hold the arm like a sure one when no slower layer is asked). accept: the task module's
+//! unsure hand would hold the arm like a sure one when no slower layer is asked). A checker that cannot answer (an
+//! error, a value that is not finite) gives no answer, never a clear one, and is counted; no top frame is no answer. accept: the task module's
 //! inline-check rules, if any. decide: the failure adapter ([`crate::failures`]) -> the ladder planner
 //! ([`crate::ladder`]) -> the recovery code ([`crate::recover`]), through the routine's bridge.
+//!
+//! Errors are counted once (jl-core `errors`): the library counts what it handled and answered anyway (a checker
+//! failure, a reply of another kind, a measurement that is not finite); a routine error it got
+//! back and an error a hook returns are the shim's to count.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use jl_core::{
-    AcceptAnswer, AcceptQuery, Arm, ArmPose, Confidence, Decision, DecisionPoint, Describe, Frame, HoldAnswer,
-    HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId,
-    RetryKind, Routine, RoutineFamily as Family, RuleId,
+    AcceptAnswer, AcceptQuery, Arm, ArmPose, AskError, Band, Decision, DecisionPoint, Describe, ErrorKind, Frame,
+    HoldAnswer, HookResult, LastAttempt, Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob,
+    Radians, ReflexId, RetryKind, Routine, RoutineFamily as Family, Seconds,
 };
 
+use crate::checker::CheckerError;
 use crate::failures::classify;
-use crate::ladder::{Facts, HAND_RECENT_TICKS, Plan, Strategy, plan};
-use crate::recover::{Shared, has_recovery, lock, recovery};
+use crate::ladder::{Facts, HAND_RECENT_TICKS, Plan, Strategy};
+use crate::recover::{Shared, TOP_CAMERA, lock, recovery, recovery_strategy};
 use crate::tasks::TaskModule;
 
-/// The library's version string.
-pub const VERSION: &str = "generic-rs-1";
-/// An attempt shorter than this (s) made no motion.
-pub const INSTANT_S: f64 = 0.5;
+/// The library's version string (the checker's device is appended: `generic-rs-2+gpu`).
+pub const VERSION: &str = "generic-rs-2";
+/// An attempt shorter than this made no motion.
+pub const INSTANT: Seconds = Seconds::new(0.5);
 /// A gated hand probability at or above this counts as a hand seen.
 pub const HAND_GATE: f64 = 0.65;
-/// Gate window (ticks).
+/// Gate window (ticks it learns from).
 pub const GATE_WINDOW: usize = 30;
-/// Ticks before the gate subtracts anything.
+/// Learned ticks before the gate subtracts anything.
 pub const GATE_MIN_TICKS: usize = 5;
 /// The gate's largest bias.
-pub const GATE_B_MAX: f64 = 0.6;
+pub const GATE_B_MAX: f64 = 0.3;
+/// Ticks after a hand was seen during which the gate does not learn.
+pub const GATE_QUIET_TICKS: u32 = HAND_RECENT_TICKS;
 
 /// P(a person's hand is in the work area) from a frame, before the gate, and the escalation band.
 pub trait HandModel: Send {
     /// The raw probability.
     ///
     /// # Errors
-    /// The model could not run on the frame.
-    fn raw(&mut self, frame: &Frame<'_>) -> Result<f64, String>;
-    /// The band inside which an answer is not confident (low, high).
-    fn band(&self) -> (f64, f64);
-}
-
-/// The bench-relative gate: the running minimum `b` of the raw probability over the last [`GATE_WINDOW`] ticks (capped
-/// at [`GATE_B_MAX`], once [`GATE_MIN_TICKS`] ticks are in); answers `(p - b) / (1 - b)`.
-#[derive(Debug, Clone, Default)]
-pub struct Gate {
-    hist: VecDeque<f64>,
-}
-
-impl Gate {
-    /// The gated probability of a raw one.
-    pub fn apply(&mut self, p: f64) -> f64 {
-        let b = if self.hist.len() >= GATE_MIN_TICKS {
-            self.hist.iter().copied().fold(f64::INFINITY, f64::min).min(GATE_B_MAX)
-        } else {
-            0.0
-        };
-        if self.hist.len() >= GATE_WINDOW {
-            self.hist.pop_front();
-        }
-        self.hist.push_back(p);
-        ((p - b) / (1.0 - b)).clamp(0.0, 1.0)
+    /// The model could not run on the frame, or its answer is not a finite probability.
+    fn p_hand(&mut self, frame: &Frame<'_>) -> Result<Prob, CheckerError>;
+    /// The band inside which an answer is not confident.
+    fn band(&self) -> Band;
+    /// Where it runs, for the library's version (`cpu` or `gpu`).
+    fn device(&self) -> &'static str {
+        "cpu"
     }
 }
 
-fn prob(p: f64) -> Prob {
-    Prob::new(p.clamp(0.0, 1.0)).unwrap_or(Prob::ZERO)
+/// The bench-relative gate: the running minimum `b` of the raw probability over the last [`GATE_WINDOW`] ticks it
+/// learned from (capped at [`GATE_B_MAX`], once [`GATE_MIN_TICKS`] are in); answers `(p - b) / (1 - b)`.
+///
+/// It learns only from monitor ticks (never from a hold) whose gated answer is below [`HAND_GATE`] and that are more
+/// than [`GATE_QUIET_TICKS`] after a hand was seen, so a hand that stays in view is never learned as background.
+#[derive(Debug, Clone)]
+pub struct Gate {
+    hist: VecDeque<f64>,
+    since_hand: u32,
 }
 
-fn json_f64(v: Option<&serde_json::Value>) -> Option<f64> {
-    v.and_then(serde_json::Value::as_f64)
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            hist: VecDeque::new(),
+            since_hand: u32::MAX,
+        }
+    }
+}
+
+impl Gate {
+    /// The current bias.
+    #[must_use]
+    pub fn baseline(&self) -> f64 {
+        if self.hist.len() >= GATE_MIN_TICKS {
+            self.hist.iter().copied().fold(f64::INFINITY, f64::min).min(GATE_B_MAX)
+        } else {
+            0.0
+        }
+    }
+
+    /// The gated probability of a raw one; `learn`: a monitor tick (a hold never teaches the gate).
+    pub fn apply(&mut self, p: Prob, learn: bool) -> Prob {
+        let b = self.baseline();
+        let h = Prob::new(((p.get() - b) / (1.0 - b)).clamp(0.0, 1.0)).unwrap_or(p);
+        let hand = h.get() >= HAND_GATE;
+        self.since_hand = if hand { 0 } else { self.since_hand.saturating_add(1) };
+        if learn && !hand && self.since_hand > GATE_QUIET_TICKS {
+            if self.hist.len() >= GATE_WINDOW {
+                self.hist.pop_front();
+            }
+            self.hist.push_back(p.get());
+        }
+        h
+    }
+
+    /// Ticks since a hand was seen (`u32::MAX`: never).
+    #[must_use]
+    pub const fn ticks_since_hand(&self) -> u32 {
+        self.since_hand
+    }
 }
 
 /// The generic library for one procedure run.
-pub struct Generic {
+pub struct Generic<H: HandModel> {
+    version: String,
     shared: Arc<Mutex<Shared>>,
     task: Option<Arc<dyn TaskModule>>,
-    hand: Option<Box<dyn HandModel>>,
+    hand: H,
     gate: Gate,
-    ticks_since_hand: u32,
     n_default: u32,
 }
 
-impl std::fmt::Debug for Generic {
+impl<H: HandModel> std::fmt::Debug for Generic<H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Generic")
             .field("task", &self.task)
-            .field("ticks_since_hand", &self.ticks_since_hand)
+            .field("gate", &self.gate)
             .finish_non_exhaustive()
     }
 }
 
-impl Generic {
-    /// A library for one run: the task's module (if any) and the hand model (if it loaded).
+impl<H: HandModel> Generic<H> {
+    /// A library for one run: the task's module (if any) and the hand model.
     #[must_use]
-    pub fn new(task: Option<Arc<dyn TaskModule>>, hand: Option<Box<dyn HandModel>>) -> Self {
+    pub fn new(task: Option<Arc<dyn TaskModule>>, hand: H) -> Self {
         Self {
+            version: format!("{VERSION}+{}", hand.device()),
             shared: Arc::new(Mutex::new(Shared::default())),
             task,
             hand,
             gate: Gate::default(),
-            ticks_since_hand: u32::MAX,
             n_default: 0,
         }
     }
 
-    fn hand_now(&mut self, obs: &Observation<'_>) -> Option<(f64, (f64, f64))> {
-        let frame = obs.frames.get("top")?;
-        let model = self.hand.as_mut()?;
-        let raw = model.raw(frame).ok()?;
-        let h = self.gate.apply(raw);
-        self.ticks_since_hand = if h >= HAND_GATE {
-            0
-        } else {
-            self.ticks_since_hand.saturating_add(1)
-        };
-        Some((h, model.band()))
+    /// The shared state (tests and benches look at the memory and the filter set).
+    #[must_use]
+    pub fn shared(&self) -> Arc<Mutex<Shared>> {
+        Arc::clone(&self.shared)
     }
 
-    fn facts<R: Routine>(&self, routine: &mut R, verdict_arm: Option<Arm>) -> Facts {
-        let mut s = lock(&self.shared);
-        s.desc = routine.ask(Describe).ok();
-        let family = s.desc.as_ref().map_or(Family::Other, |d| d.family);
-        let step = s.desc.as_ref().and_then(|d| d.step.clone());
-        drop(s);
-        let (mut arm, mut approached) = (None, false);
-        if !matches!(family, Family::Other)
-            && let Ok(a) = routine.ask(LastAttempt)
+    fn count(&self, kind: ErrorKind) {
+        lock(&self.shared).errors.count(kind);
+    }
+
+    /// The gated hand probability of the top frame, or None (no top frame: not an error; the checker failed: counted).
+    fn hand_now(&mut self, obs: &Observation<'_>, learn: bool) -> Option<Prob> {
+        let frame = obs.frames.get(TOP_CAMERA)?;
+        match self.hand.p_hand(frame) {
+            Ok(p) => Some(self.gate.apply(p, learn)),
+            Err(e) => {
+                self.count(if matches!(e, CheckerError::NonFinite(_)) {
+                    ErrorKind::NonFinite
+                } else {
+                    ErrorKind::Checker
+                });
+                None
+            }
+        }
+    }
+
+    /// A sure answer or none: below the band no hand, at or above [`HAND_GATE`] a hand; in between no answer.
+    fn sure_hand(&mut self, obs: &Observation<'_>, learn: bool) -> Option<Prob> {
+        let h = self.hand_now(obs, learn)?;
+        let lo = self.hand.band().lo().get();
+        (!(lo..HAND_GATE).contains(&h.get())).then_some(h)
+    }
+
+    /// Counts an error the routine's answer carried, when the shim cannot see it (a reply of another kind).
+    fn count_ask(&self, e: &AskError) {
+        match e {
+            AskError::UnexpectedReply { .. } => self.count(ErrorKind::UnexpectedReply),
+            AskError::Routine { .. } => {}
+        }
+    }
+
+    fn facts<R: Routine>(&self, routine: &mut R, verdict_arm: Option<Arm>) -> Result<Facts, AskError> {
+        let desc = routine.ask(Describe)?;
+        let family = desc.family;
+        let step = desc.step.clone();
         {
-            (arm, approached) = (a.arm, a.approached);
+            let mut s = lock(&self.shared);
+            s.enter_step(step.as_ref().map(|st| st.index));
+            s.desc = Some(desc);
+        }
+        let (mut arm, mut approached) = (None, false);
+        if !matches!(family, Family::Other) {
+            match routine.ask(LastAttempt) {
+                Ok(a) => (arm, approached) = (a.arm, a.approached),
+                Err(e) => self.count_ask(&e),
+            }
         }
         let arm = verdict_arm.or(arm);
         let arm_yaw = match (approached, arm) {
-            (true, Some(a)) => routine
-                .ask(ArmPose { arm: a })
-                .ok()
-                .map(|p| p.yaw)
-                .filter(|y| y.is_finite()),
+            (true, Some(a)) => match routine.ask(ArmPose { arm: a }) {
+                Ok(p) if p.yaw.is_finite() => Some(Radians::new(p.yaw)),
+                Ok(_) => {
+                    self.count(ErrorKind::NonFinite);
+                    None
+                }
+                Err(e) => {
+                    self.count_ask(&e);
+                    None
+                }
+            },
             (true | false, _) => None,
         };
-        Facts {
+        Ok(Facts {
             family,
             arm,
             arm_yaw,
             approached,
-            hand_recent: self.ticks_since_hand <= HAND_RECENT_TICKS,
+            hand_recent: self.gate.ticks_since_hand() <= HAND_RECENT_TICKS,
             has_clear_region: step.as_ref().is_some_and(|st| st.clear_region.is_some()),
             has_positions: step.as_ref().is_some_and(|st| st.positions > 0),
             has_aside_region: step.as_ref().is_some_and(|st| st.aside_region.is_some()),
-        }
+        })
     }
 }
 
@@ -159,11 +231,18 @@ fn decision_of<R: Routine>(
     run: Option<impl FnOnce(&mut R) -> jl_core::Report + Send + 'static>,
 ) -> Decision<R> {
     let reflex = ReflexId::new(p.reflex());
-    let kind = match p.strategy {
-        Strategy::GiveUp => {
+    let strategy = match p {
+        Plan::GiveUp { confidence, .. } => {
             let d = Decision::<R>::give_up(reflex);
-            return if p.confident { d.into() } else { d.unsure().into() };
+            return if confidence.is_confident() {
+                d.into()
+            } else {
+                d.unsure().into()
+            };
         }
+        Plan::Try { strategy, .. } => strategy,
+    };
+    let kind = match strategy {
         Strategy::WaitClear => return Decision::<R>::wait_clear(reflex).into(),
         Strategy::LookAgain | Strategy::WristLook => RetryKind::ReplanToObserved,
         Strategy::Regrasp | Strategy::RegraspDeeper => RetryKind::Regrasp,
@@ -175,77 +254,67 @@ fn decision_of<R: Routine>(
         | Strategy::ClearWay
         | Strategy::Settle => RetryKind::RetryStage,
     };
-    let d = Decision::retry(kind, reflex).confidence(Confidence::from_flag(p.confident));
+    let d = Decision::retry(kind, reflex).confidence(p.confidence());
     match run {
         Some(f) => d.run(f).into(),
         None => d.into(),
     }
 }
 
-impl<R: Routine + 'static> Library<R> for Generic {
+impl<R: Routine + 'static, H: HandModel> Library<R> for Generic<H> {
     fn version(&self) -> &str {
-        VERSION
+        &self.version
     }
 
     fn monitor(&mut self, obs: &Observation<'_>) -> HookResult<MonitorAnswer> {
-        // A sure answer or none: below the band no hand, at or above HAND_GATE a hand; in between no answer (the
-        // supervisor keeps going, or asks its slower layer when it has one).
-        let Some((h, (lo, _))) = self.hand_now(obs) else {
+        let Some(h) = self.sure_hand(obs, true) else {
             return Ok(None);
         };
-        if (lo..HAND_GATE).contains(&h) {
-            return Ok(None);
-        }
-        let p = prob(h);
         Ok(Some(MonitorAnswer {
             probs: MonitorProbs {
-                continue_: prob(1.0 - h),
-                pause: p,
+                continue_: h.complement(),
+                pause: h,
                 abort_stage: Prob::ZERO,
             },
-            hand: Some(p),
+            hand: Some(h),
             confident: true,
         }))
     }
 
     fn hold(&mut self, obs: &Observation<'_>) -> HookResult<HoldAnswer> {
-        Ok(<Self as Library<R>>::monitor(self, obs)?.map(|m| HoldAnswer {
-            hand: m.hand,
+        Ok(self.sure_hand(obs, false).map(|h| HoldAnswer {
+            hand: Some(h),
             confident: true,
         }))
     }
 
     fn accept(&mut self, query: &AcceptQuery<'_>, _routine: &mut R) -> HookResult<AcceptAnswer<R>> {
-        let Some(rule) = self
-            .task
-            .as_ref()
-            .and_then(|t| t.accept(query.check.as_str(), &query.reason))
-        else {
+        let Some(rule) = self.task.as_ref().and_then(|t| t.accept(&query.check, &query.reason)) else {
             return Ok(None);
         };
         Ok(Some(AcceptAnswer {
             go_on: rule.go_on,
-            p: Some(prob(rule.p)),
-            confidence: Confidence::from_flag(rule.confident),
-            rule: RuleId::new(rule.rule),
+            p: Some(rule.p),
+            confidence: rule.confidence,
+            rule: rule.rule,
             run: None,
         }))
     }
 
     fn decide(&mut self, point: &DecisionPoint<'_>, routine: &mut R) -> HookResult<Decision<R>> {
         let x = &point.attempt.extra;
-        let instant = match (json_f64(x.get("t0")), json_f64(x.get("t1"))) {
-            (Some(t0), Some(t1)) => t1 - t0 < INSTANT_S,
-            _ => false,
+        let t = |k: &str| x.get(k).and_then(serde_json::Value::as_f64).map(Seconds::new);
+        let instant = if let (Some(t0), Some(t1)) = (t("t0"), t("t1")) {
+            t1 - t0 < INSTANT
+        } else {
+            false
         };
         let f = classify(point.failure_text(), point.obs.stage.as_str(), instant);
-        let facts = self.facts(routine, point.verdict.arm);
-        let p = {
-            let mut s = lock(&self.shared);
-            plan(&f, &facts, &mut s.mem)
-        };
-        let run =
-            has_recovery(&p, &facts).then(|| recovery::<R>(Arc::clone(&self.shared), p, f, facts, self.task.clone()));
+        // no description: no answer (the shim counts the returned error), never "a routine of no known family"
+        let facts = self.facts(routine, point.verdict.arm).map_err(LibraryError::from)?;
+        let p = lock(&self.shared).plan(&f, &facts);
+        let run = recovery_strategy(&p, &facts)
+            .map(|s| recovery::<R>(Arc::clone(&self.shared), s, f, facts, self.task.clone()));
         Ok(Some(decision_of(p, run)))
     }
 
@@ -257,10 +326,8 @@ impl<R: Routine + 'static> Library<R> for Generic {
             Decision::<R>::give_up(ReflexId::new("generic:default:give_up")).into()
         }
     }
-}
 
-/// A library error from text.
-#[must_use]
-pub fn lib_error(kind: jl_core::ErrorKind, e: impl std::fmt::Display) -> LibraryError {
-    LibraryError::new(kind, e.to_string())
+    fn take_errors(&mut self) -> BTreeMap<ErrorKind, u32> {
+        lock(&self.shared).errors.take()
+    }
 }
