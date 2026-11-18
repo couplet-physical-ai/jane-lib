@@ -4,6 +4,15 @@
 //! supervisor's report can say what went wrong how often. The kinds are the keys of
 //! [`crate::Library::take_errors`] (`snake_case` on the wire). The Python shim adds its own
 //! counts (wire and panics at the boundary); a library written in Python reports the same keys.
+//!
+//! Who counts what (each event once):
+//! - the shim (`jane_lib.Library.take_errors()`): a panic at the boundary, a hook argument it cannot read (`input`), a
+//!   hook that returned an error (by the error's kind), a hook that found the library busy, and every routine call
+//!   that failed on its way through the shim's routine (`bridge`: the routine raised or answered an error; `wire`: a
+//!   reply it could not decode);
+//! - the library ([`crate::Library::take_errors`]): only what the shim cannot see, i.e. errors it handled itself and
+//!   answered anyway (a checker failure it fell back from, an `unexpected_reply` from [`crate::Routine::ask`]). A
+//!   library never counts a routine error it got back from the routine: the shim already did.
 
 use std::collections::BTreeMap;
 
@@ -27,12 +36,22 @@ pub enum ErrorKind {
     UnexpectedReply,
     /// A hook's input was malformed.
     Input,
+    /// A hook arrived while another hook held the library (re-entry from the routine during a decision).
+    Busy,
 }
 
 impl ErrorKind {
     /// Every kind.
-    pub const ALL: [Self; 7] =
-        [Self::Checker, Self::NonFinite, Self::Panic, Self::Bridge, Self::Wire, Self::UnexpectedReply, Self::Input];
+    pub const ALL: [Self; 8] = [
+        Self::Checker,
+        Self::NonFinite,
+        Self::Panic,
+        Self::Bridge,
+        Self::Wire,
+        Self::UnexpectedReply,
+        Self::Input,
+        Self::Busy,
+    ];
 
     /// The wire name (`snake_case`).
     #[must_use]
@@ -45,7 +64,14 @@ impl ErrorKind {
             Self::Wire => "wire",
             Self::UnexpectedReply => "unexpected_reply",
             Self::Input => "input",
+            Self::Busy => "busy",
         }
+    }
+}
+
+impl std::fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -113,7 +139,10 @@ mod tests {
         let t = c.take();
         assert_eq!(t.len(), 1);
         assert!(c.is_empty());
-        let keys: Vec<String> = ErrorKind::ALL.iter().map(|k| serde_json::to_string(k).unwrap_or_default()).collect();
+        let keys: Vec<String> = ErrorKind::ALL
+            .iter()
+            .map(|k| serde_json::to_string(k).unwrap_or_default())
+            .collect();
         let names: Vec<String> = ErrorKind::ALL.iter().map(|k| format!("\"{}\"", k.as_str())).collect();
         assert_eq!(keys, names);
     }

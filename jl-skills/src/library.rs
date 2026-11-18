@@ -233,6 +233,6 @@ impl<R: Routine + 'static> Library<R> for Generic {
 
 /// A library error from text.
 #[must_use]
-pub fn lib_error(e: impl std::fmt::Display) -> LibraryError {
-    LibraryError(e.to_string())
+pub fn lib_error(kind: jl_core::ErrorKind, e: impl std::fmt::Display) -> LibraryError {
+    LibraryError::new(kind, e.to_string())
 }

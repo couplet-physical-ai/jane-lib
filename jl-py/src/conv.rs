@@ -10,7 +10,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde_json::{Map, Number, Value};
 
 use crate::PyRecovery;
-use crate::routine::PyRoutine;
+use crate::routine::{Link, PyRoutine};
 
 const MAX_DEPTH: u32 = 24;
 
@@ -339,7 +339,7 @@ pub(crate) fn hold_dict<'py>(py: Python<'py>, a: &HoldAnswer) -> PyResult<Bound<
 pub(crate) fn accept_dict<'py>(
     py: Python<'py>,
     a: AcceptAnswer<PyRoutine>,
-    bridge: Option<&Py<PyAny>>,
+    link: &Link,
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("go_on", a.go_on)?;
@@ -349,7 +349,7 @@ pub(crate) fn accept_dict<'py>(
     if let Some(run) = a.run {
         d.set_item(
             "run",
-            Bound::new(py, PyRecovery::new(run, "accept", bridge.map(|b| b.clone_ref(py))))?,
+            Bound::new(py, PyRecovery::new(run, "accept", link.clone_ref(py)))?,
         )?;
     }
     Ok(d)
@@ -359,7 +359,7 @@ pub(crate) fn accept_dict<'py>(
 pub(crate) fn decision_dict<'py>(
     py: Python<'py>,
     dec: Decision<PyRoutine>,
-    bridge: Option<&Py<PyAny>>,
+    link: &Link,
 ) -> PyResult<Bound<'py, PyDict>> {
     let action = dec.action();
     let (step, reflex, confidence, p) = dec.into_parts();
@@ -378,16 +378,10 @@ pub(crate) fn decision_dict<'py>(
             keep_pose,
         } => {
             if let Some(run) = run {
-                d.set_item(
-                    "run",
-                    Bound::new(py, PyRecovery::new(run, "run", bridge.map(|b| b.clone_ref(py))))?,
-                )?;
+                d.set_item("run", Bound::new(py, PyRecovery::new(run, "run", link.clone_ref(py)))?)?;
             }
             if let Some(pre) = pre {
-                d.set_item(
-                    "pre",
-                    Bound::new(py, PyRecovery::new(pre, "pre", bridge.map(|b| b.clone_ref(py))))?,
-                )?;
+                d.set_item("pre", Bound::new(py, PyRecovery::new(pre, "pre", link.clone_ref(py)))?)?;
             }
             if keep_pose {
                 d.set_item("skip_back_off", true)?;

@@ -53,7 +53,7 @@ impl HandModel for checker::HandChecker {
 pub fn hand_model(models: &Path) -> Result<Box<dyn HandModel>, LibraryError> {
     match checker::HandChecker::load(models) {
         Ok(c) => Ok(Box::new(c)),
-        Err(e) => Err(LibraryError(e.to_string())),
+        Err(e) => Err(e.into()),
     }
 }
 

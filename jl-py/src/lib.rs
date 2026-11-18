@@ -13,30 +13,41 @@ mod conv;
 mod filters;
 mod routine;
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use jl_core::{
-    AcceptQuery, CheckId, Decision, DecisionPoint, GiveUpDecision, Library, LibraryError, Observation, Recovery,
-    ReflexId, TaskId,
+    AcceptQuery, CheckId, Decision, DecisionPoint, ErrorKind, GiveUpDecision, Library, LibraryError, Observation,
+    Recovery, ReflexId, TaskId,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-pub use routine::PyRoutine;
+pub use routine::{Link, PyRoutine};
 
 type BoxedLibrary = Box<dyn Library<PyRoutine> + Send>;
 type Factory = Box<dyn Fn() -> Result<BoxedLibrary, LibraryError> + Send + Sync>;
 
 /// The library object the supervisor holds (`crystal.Library`'s interface).
 ///
-/// One hook runs at a time: a hook that arrives while another runs (a monitor tick during a decision's routine
-/// calls) gets `RuntimeError("library busy")` at once instead of waiting; the robot is stopped during a decision, so
-/// the supervisor's no-answer path is the right one. Waiting would need the interpreter lock released around the
-/// wait, which a held guard cannot cross.
+/// Failures are answers of their own: a hook that cannot answer returns `None` (no answer: never a hold, never a
+/// confident clear) and the failure is counted by kind, read and reset with `take_errors()` (the closed set of kinds:
+/// `jane_lib.ERROR_KINDS`, jl-core's `ErrorKind`):
+/// - `panic`: the library panicked (caught here; the library is rebuilt fresh and `resets` counts it);
+/// - `input`: a hook argument the shim cannot read (frames that are not images);
+/// - the hook's own error, by its kind (`checker`, `non_finite`, `bridge`, `wire`, `unexpected_reply`, `input`);
+/// - `busy`: a hook that arrived while another held the library (a monitor tick from inside a decision's routine
+///   calls) gets no answer at once instead of waiting (a held guard cannot cross a released interpreter lock);
+/// - `bridge` / `wire`: every routine call that failed through this library's routine views or recovery code;
+/// - and the library's own counts (`Library::take_errors`: failures it handled and answered anyway).
+///
+/// The first failure of each kind is also logged (`logging` channel `jane_lib`, warning). `default_decide` always
+/// answers (a library that cannot gives up; counted). Recovery code that panics raises `RuntimeError` to the
+/// supervisor's executor (a failed recovery) and is counted as `panic`.
 #[pyclass(frozen, name = "Library", module = "jane_lib")]
 pub struct PyLibrary {
     inner: Mutex<BoxedLibrary>,
@@ -44,7 +55,9 @@ pub struct PyLibrary {
     factory: Factory,
     resets: AtomicU32,
     sup: Py<PyAny>,
-    bridge: Option<Py<PyAny>>,
+    link: Link,
+    /// Kinds already logged (each kind's first failure is logged, the rest only counted).
+    logged: Mutex<Vec<ErrorKind>>,
     version: String,
 }
 
@@ -57,22 +70,73 @@ impl std::fmt::Debug for PyLibrary {
 }
 
 fn lib_err(e: &LibraryError) -> PyErr {
-    PyRuntimeError::new_err(e.0.clone())
+    PyRuntimeError::new_err(e.to_string())
 }
 
-/// Runs a hook body, turning a Rust panic into `RuntimeError`, an `Exception` the supervisor's `except Exception`
-/// around a hook catches (`PyO3`'s own `PanicException` derives from `BaseException` and would unwind the supervisor).
-fn guarded<T>(what: &str, body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+/// Why a hook did not answer.
+#[derive(Debug)]
+struct Failure {
+    kind: ErrorKind,
+    text: String,
+}
+
+impl From<LibraryError> for Failure {
+    fn from(e: LibraryError) -> Self {
+        Self {
+            kind: e.kind,
+            text: e.text,
+        }
+    }
+}
+
+impl Failure {
+    /// A hook argument the shim could not read, or an answer it could not write.
+    fn input(e: &PyErr) -> Self {
+        Self {
+            kind: ErrorKind::Input,
+            text: e.to_string(),
+        }
+    }
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|m| (*m).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_owned())
+}
+
+/// Runs recovery code, turning a Rust panic into `RuntimeError` (an `Exception`: `PyO3`'s own `PanicException`
+/// derives from `BaseException` and would unwind the supervisor) and counting it.
+fn guarded<T>(what: &str, link: &Link, body: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|payload| {
-        let msg = payload
-            .downcast_ref::<&str>()
-            .map(|m| (*m).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "no message".to_owned());
+        link.count(ErrorKind::Panic);
         Err(PyRuntimeError::new_err(format!(
-            "jane_lib {what}: the library panicked: {msg}"
+            "jane_lib {what}: the library panicked: {}",
+            panic_text(&*payload)
         )))
     })
+}
+
+/// The library, or why not.
+enum Held<'a> {
+    Lib(MutexGuard<'a, BoxedLibrary>),
+    /// Another hook holds it.
+    Busy,
+    /// It was poisoned by a panic and a fresh one could not be built.
+    Broken(LibraryError),
+}
+
+/// One line in the supervisor's log (`logging` channel `jane_lib`). A logging failure is printed, never raised.
+fn log(py: Python<'_>, level: &str, msg: &str) {
+    let logged = py
+        .import("logging")
+        .and_then(|l| l.call_method1("getLogger", ("jane_lib",)))
+        .and_then(|lg| lg.call_method1(level, (msg,)));
+    if let Err(e) = logged {
+        e.print(py);
+    }
 }
 
 impl PyLibrary {
@@ -84,29 +148,79 @@ impl PyLibrary {
             factory,
             resets: AtomicU32::new(0),
             sup,
-            bridge,
+            link: Link::new(bridge),
+            logged: Mutex::new(Vec::new()),
             version,
         })
     }
 
-    /// The library, or `RuntimeError` when another hook holds it. A library poisoned by a panic is replaced by a
-    /// fresh one (its counters and memory start over) and the reset is counted (`resets`).
-    fn lock(&self) -> PyResult<MutexGuard<'_, BoxedLibrary>> {
+    /// The library, unless another hook holds it. A library poisoned by a panic is replaced by a fresh one (its
+    /// counters and memory start over) and the reset is counted (`resets`).
+    fn hold_lib(&self) -> Held<'_> {
         match self.inner.try_lock() {
-            Ok(g) => Ok(g),
-            Err(TryLockError::WouldBlock) => Err(PyRuntimeError::new_err("library busy (another hook is running)")),
+            Ok(g) => Held::Lib(g),
+            Err(TryLockError::WouldBlock) => Held::Busy,
             Err(TryLockError::Poisoned(p)) => {
                 let mut g = p.into_inner();
-                *g = (self.factory)().map_err(|e| lib_err(&e))?;
+                match (self.factory)() {
+                    Ok(fresh) => *g = fresh,
+                    Err(e) => return Held::Broken(e),
+                }
                 self.inner.clear_poison();
                 self.resets.fetch_add(1, Ordering::Relaxed);
-                Ok(g)
+                Held::Lib(g)
             }
         }
     }
 
+    /// The library for one hook, or the failure (busy, broken).
+    fn lib(&self) -> Result<MutexGuard<'_, BoxedLibrary>, Failure> {
+        match self.hold_lib() {
+            Held::Lib(g) => Ok(g),
+            Held::Busy => Err(Failure {
+                kind: ErrorKind::Busy,
+                text: "another hook holds the library".to_owned(),
+            }),
+            Held::Broken(e) => Err(e.into()),
+        }
+    }
+
     fn routine(&self, py: Python<'_>) -> PyRoutine {
-        PyRoutine::new(self.sup.clone_ref(py), self.bridge.as_ref().map(|b| b.clone_ref(py)))
+        PyRoutine::new(self.sup.clone_ref(py), self.link.clone_ref(py))
+    }
+
+    /// Counts a failure and logs the first of its kind.
+    fn failed(&self, py: Python<'_>, what: &str, f: &Failure) {
+        self.link.count(f.kind);
+        let first = {
+            let mut seen = self.logged.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = !seen.contains(&f.kind);
+            if first {
+                seen.push(f.kind);
+            }
+            first
+        };
+        if first {
+            log(
+                py,
+                "warning",
+                &format!("jane_lib {what}: no answer ({}: {}); counted", f.kind.as_str(), f.text),
+            );
+        }
+    }
+
+    /// Runs a hook: its answer, or `None` with the failure counted (a panic is caught here: `panic`).
+    fn answer<T>(&self, py: Python<'_>, what: &str, body: impl FnOnce() -> Result<Option<T>, Failure>) -> Option<T> {
+        let failure = match catch_unwind(AssertUnwindSafe(body)) {
+            Ok(Ok(ans)) => return ans,
+            Ok(Err(f)) => f,
+            Err(payload) => Failure {
+                kind: ErrorKind::Panic,
+                text: panic_text(&*payload),
+            },
+        };
+        self.failed(py, what, &failure);
+        None
     }
 }
 
@@ -134,6 +248,17 @@ impl PyLibrary {
         self.sup.clone_ref(py)
     }
 
+    /// The failures since the last call, counted by kind (`{kind: n}`, kinds with no failure left out), then reset:
+    /// the shim's own counts merged with the library's (`Library::take_errors`). A library busy at this moment keeps
+    /// its own counts for the next call.
+    fn take_errors(&self) -> BTreeMap<&'static str, u32> {
+        let mut counts = std::mem::take(&mut *self.link.errors.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Held::Lib(mut lib) = self.hold_lib() {
+            counts.merge(&lib.take_errors());
+        }
+        counts.take().into_iter().map(|(k, n)| (k.as_str(), n)).collect()
+    }
+
     /// `monitor(frames, sensors, stage) -> {"probs", "hand", "confident"} | None`.
     fn monitor<'py>(
         &self,
@@ -141,19 +266,19 @@ impl PyLibrary {
         frames: &Bound<'py, PyAny>,
         sensors: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        guarded("monitor", || {
-            let arrays = conv::frame_arrays(frames)?;
+    ) -> Option<Bound<'py, PyDict>> {
+        self.answer(py, "monitor", || {
+            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
             let obs = Observation {
                 frames: conv::frames_view(&arrays),
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };
             // the checker runs without the interpreter lock (monitor and hold never call back into Python)
-            let ans = py
-                .detach(|| self.lock().map(|mut lib| lib.monitor(&obs)))?
-                .map_err(|e| lib_err(&e))?;
-            ans.map(|a| conv::monitor_dict(py, &a)).transpose()
+            let ans = py.detach(|| self.lib().and_then(|mut lib| lib.monitor(&obs).map_err(Failure::from)))?;
+            ans.map(|a| conv::monitor_dict(py, &a))
+                .transpose()
+                .map_err(|e| Failure::input(&e))
         })
     }
 
@@ -164,18 +289,18 @@ impl PyLibrary {
         frames: &Bound<'py, PyAny>,
         sensors: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        guarded("hold", || {
-            let arrays = conv::frame_arrays(frames)?;
+    ) -> Option<Bound<'py, PyDict>> {
+        self.answer(py, "hold", || {
+            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
             let obs = Observation {
                 frames: conv::frames_view(&arrays),
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };
-            let ans = py
-                .detach(|| self.lock().map(|mut lib| lib.hold(&obs)))?
-                .map_err(|e| lib_err(&e))?;
-            ans.map(|a| conv::hold_dict(py, &a)).transpose()
+            let ans = py.detach(|| self.lib().and_then(|mut lib| lib.hold(&obs).map_err(Failure::from)))?;
+            ans.map(|a| conv::hold_dict(py, &a))
+                .transpose()
+                .map_err(|e| Failure::input(&e))
         })
     }
 
@@ -188,12 +313,13 @@ impl PyLibrary {
         sensors: &Bound<'py, PyAny>,
         frames: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        guarded("accept", || {
-            let arrays = conv::frame_arrays(frames)?;
+    ) -> Option<Bound<'py, PyDict>> {
+        self.answer(py, "accept", || {
+            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
+            let text = |o: &Bound<'py, PyAny>| o.str().map(|s| s.to_string()).map_err(|e| Failure::input(&e));
             let query = AcceptQuery {
-                check: CheckId::new(wid.str()?.to_string()),
-                reason: reason.str()?.to_string(),
+                check: CheckId::new(text(wid)?),
+                reason: text(reason)?,
                 obs: Observation {
                     frames: conv::frames_view(&arrays),
                     sensors: conv::sensors(sensors),
@@ -201,8 +327,10 @@ impl PyLibrary {
                 },
             };
             let mut routine = self.routine(py);
-            let ans = self.lock()?.accept(&query, &mut routine).map_err(|e| lib_err(&e))?;
-            ans.map(|a| conv::accept_dict(py, a, self.bridge.as_ref())).transpose()
+            let ans = self.lib()?.accept(&query, &mut routine)?;
+            ans.map(|a| conv::accept_dict(py, a, &self.link))
+                .transpose()
+                .map_err(|e| Failure::input(&e))
         })
     }
 
@@ -221,9 +349,9 @@ impl PyLibrary {
         sensors: &Bound<'py, PyAny>,
         frames: &Bound<'py, PyAny>,
         stage: &Bound<'py, PyAny>,
-    ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        guarded("decide", || {
-            let arrays = conv::frame_arrays(frames)?;
+    ) -> Option<Bound<'py, PyDict>> {
+        self.answer(py, "decide", || {
+            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
             let point = DecisionPoint {
                 task: task_id(task),
                 verdict: conv::verdict(verdict),
@@ -236,9 +364,10 @@ impl PyLibrary {
                 },
             };
             let mut routine = self.routine(py);
-            let ans = self.lock()?.decide(&point, &mut routine).map_err(|e| lib_err(&e))?;
-            ans.map(|d| conv::decision_dict(py, d, self.bridge.as_ref()))
+            let ans = self.lib()?.decide(&point, &mut routine)?;
+            ans.map(|d| conv::decision_dict(py, d, &self.link))
                 .transpose()
+                .map_err(|e| Failure::input(&e))
         })
     }
 
@@ -250,19 +379,28 @@ impl PyLibrary {
         verdict: &Bound<'py, PyAny>,
         att: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        guarded("default_decide", || {
-            let point = DecisionPoint {
-                task: task_id(task),
-                verdict: conv::verdict(verdict),
-                attempt: conv::attempt(att),
-                ..DecisionPoint::default()
-            };
-            let mut routine = self.routine(py);
-            let d = self.lock().map_or_else(
-                |_| GiveUpDecision::new(ReflexId::new("default:give_up")).into(),
-                |mut lib| lib.default_decide(&point, &mut routine),
-            );
-            let dict = conv::decision_dict(py, d, self.bridge.as_ref())?;
+        let point = DecisionPoint {
+            task: task_id(task),
+            verdict: conv::verdict(verdict),
+            attempt: conv::attempt(att),
+            ..DecisionPoint::default()
+        };
+        let mut routine = self.routine(py);
+        let decided = catch_unwind(AssertUnwindSafe(|| {
+            self.lib().map(|mut lib| lib.default_decide(&point, &mut routine))
+        }))
+        .unwrap_or_else(|payload| {
+            Err(Failure {
+                kind: ErrorKind::Panic,
+                text: panic_text(&*payload),
+            })
+        });
+        let d = decided.unwrap_or_else(|f| {
+            self.failed(py, "default_decide", &f);
+            GiveUpDecision::new(ReflexId::new("default:give_up")).into()
+        });
+        guarded("default_decide", &self.link, || {
+            let dict = conv::decision_dict(py, d, &self.link)?;
             // the supervisor reads only the action and the reflex here; the dict has no confidence, like the base hook's
             dict.del_item("confident")?;
             Ok(dict)
@@ -279,7 +417,7 @@ impl PyLibrary {
 pub struct PyRecovery {
     inner: Mutex<Option<Recovery<PyRoutine>>>,
     what: &'static str,
-    bridge: Option<Py<PyAny>>,
+    link: Link,
 }
 
 impl std::fmt::Debug for PyRecovery {
@@ -291,11 +429,11 @@ impl std::fmt::Debug for PyRecovery {
 }
 
 impl PyRecovery {
-    pub(crate) const fn new(r: Recovery<PyRoutine>, what: &'static str, bridge: Option<Py<PyAny>>) -> Self {
+    pub(crate) const fn new(r: Recovery<PyRoutine>, what: &'static str, link: Link) -> Self {
         Self {
             inner: Mutex::new(Some(r)),
             what,
-            bridge,
+            link,
         }
     }
 }
@@ -317,8 +455,8 @@ impl PyRecovery {
         let Some(rec) = taken else {
             return Err(PyRuntimeError::new_err(format!("{} already ran", self.what)));
         };
-        let mut routine = PyRoutine::new(sup, self.bridge.as_ref().map(|b| b.clone_ref(py)));
-        let report = guarded(self.what, || Ok(rec.run(&mut routine)))?;
+        let mut routine = PyRoutine::new(sup, self.link.clone_ref(py));
+        let report = guarded(self.what, &self.link, || Ok(rec.run(&mut routine)))?;
         conv::from_json(py, &report)
     }
 
@@ -527,6 +665,8 @@ impl PyHandChecker {
 #[pymodule]
 fn jane_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    // the closed set of failure kinds `Library.take_errors()` counts (jl-core's ErrorKind, in order)
+    m.add("ERROR_KINDS", ErrorKind::ALL.map(ErrorKind::as_str).to_vec())?;
     m.add_class::<PyLibrary>()?;
     m.add_class::<PyRecovery>()?;
     m.add_class::<PyHandChecker>()?;

@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use jl_core::{
-    Arm, CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, Joints, Note, Plane,
-    Points, Routine, RoutineError, RoutineReply, RoutineRequest, RoutineResult, SphereHit, SphereSearch, Station,
-    StationId, Transform, Yaw,
+    Arm, CandidateFilters, CollisionSpec, Detection, DynamicSpec, ErrorCounts, ErrorKind, GraspCandidate, IgnoreEnv,
+    Joints, Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest, RoutineResult, SphereHit,
+    SphereSearch, Station, StationId, Transform, Yaw,
 };
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -27,7 +27,43 @@ use crate::conv;
 #[derive(Debug)]
 pub struct PyRoutine {
     sup: Py<PyAny>,
-    bridge: Option<Py<PyAny>>,
+    link: Link,
+}
+
+/// Error counts shared by a library object, its routine views and its recovery code.
+pub(crate) type Counts = Arc<Mutex<ErrorCounts>>;
+
+/// What a library object hands its routine views and recovery code: the routine adapter (`bridge.py`, for the
+/// generic library) and the shared error counts.
+#[derive(Debug)]
+pub struct Link {
+    pub(crate) bridge: Option<Py<PyAny>>,
+    pub(crate) errors: Counts,
+}
+
+impl Link {
+    /// A link with no counts yet.
+    #[must_use]
+    pub fn new(bridge: Option<Py<PyAny>>) -> Self {
+        Self {
+            bridge,
+            errors: Arc::default(),
+        }
+    }
+
+    /// The same link (the same counts).
+    #[must_use]
+    pub fn clone_ref(&self, py: Python<'_>) -> Self {
+        Self {
+            bridge: self.bridge.as_ref().map(|b| b.clone_ref(py)),
+            errors: Arc::clone(&self.errors),
+        }
+    }
+
+    /// Counts one error.
+    pub fn count(&self, kind: ErrorKind) {
+        self.errors.lock().unwrap_or_else(PoisonError::into_inner).count(kind);
+    }
 }
 
 /// A routine-owned Python value a library passes back unchanged (a pose, a height map).
@@ -151,8 +187,8 @@ fn station_of(obj: &Bound<'_, PyAny>) -> PyResult<Station> {
 impl PyRoutine {
     /// A view of the supervisor `sup` (with the bridge adapter, when the library has one).
     #[must_use]
-    pub const fn new(sup: Py<PyAny>, bridge: Option<Py<PyAny>>) -> Self {
-        Self { sup, bridge }
+    pub const fn new(sup: Py<PyAny>, link: Link) -> Self {
+        Self { sup, link }
     }
 
     /// Another view of the same supervisor.
@@ -160,12 +196,14 @@ impl PyRoutine {
     pub fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             sup: self.sup.clone_ref(py),
-            bridge: self.bridge.as_ref().map(|b| b.clone_ref(py)),
+            link: self.link.clone_ref(py),
         }
     }
 
     fn with<T>(&self, f: impl FnOnce(Python<'_>, &Bound<'_, PyAny>) -> PyResult<T>) -> RoutineResult<T> {
-        Python::attach(|py| f(py, self.sup.bind(py)).map_err(|e| err(&e)))
+        Python::attach(|py| f(py, self.sup.bind(py)).map_err(|e| err(&e))).inspect_err(|_| {
+            self.link.count(ErrorKind::Bridge);
+        })
     }
 
     fn with_st<T>(
@@ -604,25 +642,32 @@ impl Routine for PyRoutine {
     }
 
     fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
-        let wire = serde_json::to_string(req).map_err(|e| RoutineError(e.to_string()))?;
+        let wire = serde_json::to_string(req).map_err(|e| {
+            self.link.count(ErrorKind::Wire);
+            RoutineError(e.to_string())
+        })?;
         let reply = self.with(|py, sup| {
-            let Some(b) = self.bridge.as_ref() else {
+            let Some(b) = self.link.bridge.as_ref() else {
                 return Err(pyo3::exceptions::PyRuntimeError::new_err(
                     "this library has no routine bridge",
                 ));
             };
             b.bind(py).call_method1("handle", (sup, wire))?.extract::<String>()
         })?;
-        let value: serde_json::Value =
-            serde_json::from_str(&reply).map_err(|e| RoutineError(format!("bridge reply: {e}")))?;
+        let wire_err = |e: serde_json::Error| {
+            self.link.count(ErrorKind::Wire);
+            RoutineError(format!("bridge reply: {e}"))
+        };
+        let value: serde_json::Value = serde_json::from_str(&reply).map_err(wire_err)?;
         if value.get("kind").and_then(serde_json::Value::as_str) == Some("error") {
+            self.link.count(ErrorKind::Bridge);
             let why = value
                 .get("reason")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("the routine raised");
             return Err(RoutineError(why.to_owned()));
         }
-        serde_json::from_value(value).map_err(|e| RoutineError(format!("bridge reply: {e}")))
+        serde_json::from_value(value).map_err(wire_err)
     }
 
     fn install_filters(&mut self, filters: Arc<dyn CandidateFilters<Self>>) -> RoutineResult<bool> {

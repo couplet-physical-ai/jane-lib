@@ -22,8 +22,8 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 pub use jl_core;
 use jl_core::bounded::{Counter, Limit, Tally};
 use jl_core::{
-    AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, GiveUpDecision, HookResult, Library,
-    LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind, Routine, RuleId,
+    AcceptAnswer, AcceptQuery, Arm, Confidence, Decision, DecisionPoint, ErrorKind, GiveUpDecision, HookResult,
+    Library, LibraryError, MonitorAnswer, MonitorProbs, Observation, Prob, ReflexId, RetryKind, Routine, RuleId,
 };
 use jl_skills::checker::HandChecker;
 use regex::Regex;
@@ -134,7 +134,7 @@ fn checker(models: &Path) -> Result<Arc<HandChecker>, LibraryError> {
     if let Some(c) = g.get(models) {
         return Ok(Arc::clone(c));
     }
-    let c = Arc::new(HandChecker::load(models).map_err(|e| LibraryError(e.to_string()))?);
+    let c = Arc::new(HandChecker::load(models)?);
     g.insert(models.to_owned(), Arc::clone(&c));
     drop(g);
     Ok(c)
@@ -235,7 +235,7 @@ fn hand_answer(c: &HandChecker, obs: &Observation<'_>) -> HookResult<(Prob, bool
     let Some(top) = obs.frames.get("top") else {
         return Ok(None);
     };
-    let p = c.p_hand(top).map_err(|e| LibraryError(e.to_string()))?;
+    let p = c.p_hand(top)?;
     Ok(Some((p, c.band().is_confident(p))))
 }
 
@@ -269,17 +269,19 @@ impl<R: Routine + 'static> Library<R> for R1<R> {
         if !CHECKS.contains(&q.check.as_str()) {
             return Ok(None);
         }
-        let re = STILL_MM.as_ref().ok_or_else(|| LibraryError("pattern".to_owned()))?;
+        let re = STILL_MM
+            .as_ref()
+            .ok_or_else(|| LibraryError::new(ErrorKind::Input, "pattern"))?;
         let Some(m) = re.captures(&q.reason).and_then(|c| c.get(1)) else {
             return Ok(None);
         };
         let mm: f64 = m
             .as_str()
             .parse()
-            .map_err(|e: std::num::ParseFloatError| LibraryError(e.to_string()))?;
+            .map_err(|e: std::num::ParseFloatError| LibraryError::new(ErrorKind::Input, e.to_string()))?;
         let ans = |go_on: bool, p: f64, confident: bool, rule: String| {
             Prob::new(p)
-                .map_err(|e| LibraryError(e.to_string()))
+                .map_err(|e| LibraryError::new(ErrorKind::NonFinite, e.to_string()))
                 .map(|p| AcceptAnswer {
                     go_on,
                     p: Some(p),

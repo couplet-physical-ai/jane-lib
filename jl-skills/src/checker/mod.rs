@@ -63,7 +63,18 @@ pub enum CheckerError {
 
 impl From<CheckerError> for jl_core::LibraryError {
     fn from(e: CheckerError) -> Self {
-        Self(e.to_string())
+        let kind = match e {
+            CheckerError::NonFinite(_) => jl_core::ErrorKind::NonFinite,
+            CheckerError::Io(..)
+            | CheckerError::Head(..)
+            | CheckerError::Missing(_)
+            | CheckerError::NoHead(_)
+            | CheckerError::Frame(_)
+            | CheckerError::Weights(..)
+            | CheckerError::Shape(_)
+            | CheckerError::Gpu(_) => jl_core::ErrorKind::Checker,
+        };
+        Self::new(kind, e.to_string())
     }
 }
 

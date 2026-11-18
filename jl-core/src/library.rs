@@ -8,11 +8,41 @@ use crate::obs::Observation;
 use crate::point::{AcceptQuery, DecisionPoint};
 use crate::routine::Routine;
 
-/// A hook could not answer (a model failed to load, an input was malformed). The supervisor logs it and treats it
-/// as "no answer", exactly like `Ok(None)`.
+/// A hook could not answer (a model failed to load, the checker failed, an input was malformed).
+///
+/// The shim gives the supervisor no answer for it (never a hold, never a confident clear) and counts it by its
+/// [`ErrorKind`] (`Library.take_errors()`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct LibraryError(pub String);
+#[error("{kind}: {text}")]
+pub struct LibraryError {
+    /// What went wrong (the counted kind).
+    pub kind: ErrorKind,
+    /// The detail, for the log.
+    pub text: String,
+}
+
+impl LibraryError {
+    /// An error of `kind`.
+    #[must_use]
+    pub fn new(kind: ErrorKind, text: impl Into<String>) -> Self {
+        Self {
+            kind,
+            text: text.into(),
+        }
+    }
+}
+
+impl From<crate::bridge::AskError> for LibraryError {
+    fn from(e: crate::bridge::AskError) -> Self {
+        Self::new(e.kind(), e.to_string())
+    }
+}
+
+impl From<crate::routine::RoutineError> for LibraryError {
+    fn from(e: crate::routine::RoutineError) -> Self {
+        Self::new(ErrorKind::Bridge, e.to_string())
+    }
+}
 
 /// Result of a hook: `Ok(None)` is "no answer".
 pub type HookResult<T> = Result<Option<T>, LibraryError>;

@@ -254,7 +254,7 @@ fn decide_end_to_end_on_a_scripted_routine() -> Result<(), String> {
                 };
                 let t0 = Instant::now();
                 let d = <Generic as Library<Scripted>>::decide(&mut lib, &point, &mut routine)
-                    .map_err(|e| e.0)?
+                    .map_err(|e| e.to_string())?
                     .ok_or("no decision")?;
                 t_decide.push(t0.elapsed().as_secs_f64() * 1e3);
                 let (step, _, _, _) = d.into_parts();
