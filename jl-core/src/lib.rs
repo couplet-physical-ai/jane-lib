@@ -42,7 +42,10 @@ pub use answer::{
     AcceptAnswer, Confidence, Decision, GiveUpDecision, HoldAnswer, MonitorAnswer, MonitorProbs, Recovery, ReflexId,
     Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
 };
-pub use bridge::{BoxItem, OrderStep, Region, RoutineReply, RoutineRequest};
+pub use bridge::{
+    BoxItem, Description, Disc, FilterSet, ItemHint, ObjectModel, Region, RoutineFamily, RoutineReply, RoutineRequest, Square,
+    StepInfo, YawWindow, Zone,
+};
 pub use failure::{FailureMap, FailureStage};
 pub use geometry::{Joints, Plane, Points, Transform, Yaw};
 pub use library::{HookResult, Library, LibraryError};
