@@ -196,7 +196,12 @@ def report(out: dict, path: str | None) -> None:
         Path(path).write_text(json.dumps(out, indent=1, default=str))
 
 
-def summary(stats, pdiff, ms, disagree, cells, jane_lib, errors) -> dict:
+def summary(stats, pdiff, ms, disagree, cells, jane_lib, errors, models=None) -> dict:
+    checker = None
+    if models and hasattr(jane_lib, "checker_stats"):
+        s = jane_lib.checker_stats(models)
+        hits = s["frame_hits"] + s["input_hits"] + s["delta_hits"]
+        checker = {**s, "hit_rate": round(hits / max(1, s["calls"]), 4)}
     pct = lambda v, q: round(float(np.percentile(v, q)), 3) if v else None  # noqa: E731
     return {
         "cells": cells,
@@ -206,6 +211,7 @@ def summary(stats, pdiff, ms, disagree, cells, jane_lib, errors) -> dict:
         "errors": errors,
         "disagreements": disagree,
         "rs_build": jane_lib.build_info(),
+        "rs_checker": checker,
     }
 
 
@@ -290,7 +296,7 @@ def main() -> int:
         if pairs:
             take_errors(pairs[next(reversed(pairs))], errors)
         bad_p = [k for k, v in pdiff.items() if v > P_TOL]
-        out = summary(stats, pdiff, ms, disagree, len(pairs), jane_lib, errors)
+        out = summary(stats, pdiff, ms, disagree, len(pairs), jane_lib, errors, a.models)
         report(out, a.json)
         return 0 if not disagree and not bad_p and not errors else 1
 
@@ -309,7 +315,7 @@ def main() -> int:
             compare(got, want, f"{c.parent.name}/{c.name}@{i}", stats, pdiff, disagree)
         take_errors(rs, errors)
         cache.clear()
-    out = summary(stats, pdiff, ms, disagree, len(cells), jane_lib, errors)
+    out = summary(stats, pdiff, ms, disagree, len(cells), jane_lib, errors, a.models)
     report(out, a.json)
     return 0 if not disagree else 1
 

@@ -140,6 +140,14 @@ fn checker(models: &Path) -> Result<Arc<HandChecker>, LibraryError> {
     Ok(c)
 }
 
+/// How the hand checker of a models directory answered so far (calls, reuse hits, forwards; loading it if needed).
+///
+/// # Errors
+/// The checker does not load.
+pub fn checker_stats(models: &Path) -> Result<jl_skills::checker::CheckerStats, LibraryError> {
+    checker(models).map(|c| c.stats())
+}
+
 /// Where the hand checker of a models directory runs (loading it if needed): `gpu <name> ...` or `cpu, N threads
 /// (gpu unavailable: <why>)`, for the run's log.
 ///

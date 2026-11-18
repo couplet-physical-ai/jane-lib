@@ -549,6 +549,30 @@ fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: P
 }
 
 /// Build facts of this extension (target, profile, versions).
+fn stats_dict<'py>(py: Python<'py>, s: &jl_skills::checker::CheckerStats) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("calls", s.calls)?;
+    d.set_item("frame_hits", s.frame_hits)?;
+    d.set_item("input_hits", s.input_hits)?;
+    d.set_item("delta_hits", s.delta_hits)?;
+    d.set_item("forwards", s.forwards)?;
+    d.set_item("gpu_forwards", s.gpu_forwards)?;
+    d.set_item("gpu_failures", s.gpu_failures)?;
+    Ok(d)
+}
+
+/// How the r1 library's hand checker for `models` answered so far in this process (every r1 library of one models
+/// directory shares it): calls, frame / input / delta reuse hits, forwards (on the GPU), GPU failures.
+#[pyfunction]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "PyO3 extracts the argument as an owned path"
+)]
+fn checker_stats(py: Python<'_>, models: PathBuf) -> PyResult<Bound<'_, PyDict>> {
+    let s = jl_r1::checker_stats(&models).map_err(|e| lib_err(&e))?;
+    stats_dict(py, &s)
+}
+
 #[pyfunction]
 fn build_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let d = PyDict::new(py);
@@ -617,16 +641,7 @@ impl PyHandChecker {
 
     /// How the checker answered so far: calls, frame / input / delta reuse hits, forwards (on the GPU), GPU failures.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let s = self.0.stats();
-        let d = PyDict::new(py);
-        d.set_item("calls", s.calls)?;
-        d.set_item("frame_hits", s.frame_hits)?;
-        d.set_item("input_hits", s.input_hits)?;
-        d.set_item("delta_hits", s.delta_hits)?;
-        d.set_item("forwards", s.forwards)?;
-        d.set_item("gpu_forwards", s.gpu_forwards)?;
-        d.set_item("gpu_failures", s.gpu_failures)?;
-        Ok(d)
+        stats_dict(py, &self.0.stats())
     }
 
     /// The confidence band `(lo, hi)`: confident iff `p < lo` or `p >= hi`.
@@ -679,5 +694,6 @@ fn jane_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(make, m)?)?;
     m.add_function(wrap_pyfunction!(make_generic, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
+    m.add_function(wrap_pyfunction!(checker_stats, m)?)?;
     Ok(())
 }
