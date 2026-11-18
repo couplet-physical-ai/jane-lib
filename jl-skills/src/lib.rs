@@ -6,7 +6,8 @@
 //! - [`geometry`]: plane and sphere fits, the sphere search, the free-spot search, item-list helpers;
 //! - [`library`]: the five hooks ([`library::Generic`]);
 //! - [`tasks`]: what a task module may declare;
-//! - [`checker`]: the hand checker (candle), the hand model of [`library::Generic`].
+//! - [`checker`]: the hand checker (candle), the hand model of [`library::Generic`];
+//! - [`look`]: the look skill's typed answers, asked through the routine bridge.
 //!
 //! [`make_generic`] is the entry point the Python shim calls. The design is `docs/design-generic.md`; the faithful port of
 //! the round-1 library lives in `jl-r1`.
@@ -17,6 +18,7 @@ pub mod failures;
 pub mod geometry;
 pub mod ladder;
 pub mod library;
+pub mod look;
 pub mod recover;
 pub mod tasks;
 

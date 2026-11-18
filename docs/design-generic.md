@@ -229,6 +229,11 @@ Requests: `Describe`, `Notes`, `ArmPose`, `Points` (a camera's points inside a r
 `SetGripDepth`, `SetFilters` (data the routine's candidate choices are filtered by: yaw windows, arm order, excluded
 and extra place spots, a target hint, skipped positions, step already done), `PushAside`, `MoveAside`, `Relocate`.
 
+`AskLook` (wire op `ask_look`, D61) asks the look skill a typed question (`LookQuestion`, the names of the skill's
+question enum) and gets a `LookAnswer`: a `LookChoice` from that question's closed set (or `Text` for `label`), its
+probability and age, or no answer where the cell has no skill. `bridge.py` answers it from the supervisor's `look`;
+`jl_skills::look::ask` is the one-line helper. No skill asks yet.
+
 ## 10. Task modules
 
 A task module declares, and decides nothing:

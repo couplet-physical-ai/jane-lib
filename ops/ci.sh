@@ -15,6 +15,7 @@ case "${1:-}" in
     step clippy;     cargo clippy --workspace --all-targets --locked -- -D warnings
     step test;       cargo test --workspace --locked
     step vocabulary; bash ops/vocab-check.sh --self-test && bash ops/vocab-check.sh
+    step bridge;     python3 -m unittest ops/tests/test_bridge.py -v
     step ptx;        python3 ops/gen-ptx.py --check
     step extension;  cargo build --release --locked -p jl-py
     w=$(mktemp -d); mkdir -p "$w/shim" "$w/models"

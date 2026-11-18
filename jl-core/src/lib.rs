@@ -49,11 +49,12 @@ pub use answer::{
     Report, RetryDecision, RetryKind, RuleId, Step, WaitDecision,
 };
 pub use bridge::{
-    ArmPose, AskError, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint, Items,
-    LastAttempt, Leftover, Look, LookBehind, MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, Occupant,
-    PlaceLeftover, PlaceOccupant, PointCloud, PushAside, Region, Relocate, Request, RoutineFamily, RoutineReply,
-    RoutineRequest, SetFilters, SetGripDepth, SetObject, SetRegionHalf, Square, StepInfo, StepOutcome, ToolPose,
-    Verified, VerifyPlace, WristLook, YawWindow, Zone,
+    ArmPose, AskError, AskLook, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint,
+    Items, LOOK_TEXT_MAX, LastAttempt, Leftover, Look, LookAnswer, LookBehind, LookChoice, LookError, LookQuestion,
+    LookText, MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, Occupant, PlaceLeftover, PlaceOccupant,
+    PointCloud, PushAside, Region, Relocate, Request, RoutineFamily, RoutineReply, RoutineRequest, SetFilters,
+    SetGripDepth, SetObject, SetRegionHalf, Square, StepInfo, StepOutcome, ToolPose, Verified, VerifyPlace, WristLook,
+    YawWindow, Zone,
 };
 pub use errors::{ErrorCounts, ErrorKind};
 pub use failure::{FailureMap, FailureStage};
