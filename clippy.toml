@@ -5,8 +5,5 @@ allow-unwrap-in-tests = false
 allow-expect-in-tests = false
 allow-indexing-slicing-in-tests = false
 # The unit newtypes (jl-core `units`) wrap an f64: their operators are float operations, which never panic or wrap.
-arithmetic-side-effects-allowed = [
-    "Metres", "Radians", "Seconds",
-    "jl_core::Metres", "jl_core::Radians", "jl_core::Seconds",
-    "jl_core::units::Metres", "jl_core::units::Radians", "jl_core::units::Seconds",
-]
+# Exactly the paths clippy matches (measured: bare names and `jl_core::units::X` match nothing).
+arithmetic-side-effects-allowed = ["jl_core::Metres", "jl_core::Radians", "jl_core::Seconds"]

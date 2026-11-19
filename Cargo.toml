@@ -78,6 +78,7 @@ mem_forget = "deny"
 rc_mutex = "deny"
 undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
+allow_attributes_without_reason = "deny"   # every allow / expect says why
 # Allowed, with the reason:
 # - multiple_crate_versions: faer / pyo3 / nalgebra pull transitive duplicates (e.g. two `syn` or `rand` majors) that this
 #   workspace cannot unify; it is a property of the dependency graph, not of our code.

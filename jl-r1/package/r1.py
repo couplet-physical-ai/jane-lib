@@ -45,4 +45,5 @@ from . import jane_lib  # noqa: E402  (after the CPU check)
 
 
 def make(sup):
-    return jane_lib.make(sup, "r1", MODELS)
+    # version = this loader's name (r1, r2, ...): a copy of this file as rK.py reports rK; lib.build is "r1-rs"
+    return jane_lib.make(sup, "r1", MODELS, loader=__name__.rpartition(".")[2])

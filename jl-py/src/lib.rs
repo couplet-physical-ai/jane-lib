@@ -59,7 +59,10 @@ pub struct PyLibrary {
     link: Link,
     /// Kinds already logged (each kind's first failure is logged, the rest only counted).
     logged: Mutex<Vec<ErrorKind>>,
+    /// The loader's name (`r1`, `r2`, ...) when the loader gave it, else [`Self::build`].
     version: String,
+    /// The build that answers (`r1-rs`, `generic-rs-2+gpu`, ...).
+    build: String,
 }
 
 impl std::fmt::Debug for PyLibrary {
@@ -141,9 +144,10 @@ fn log(py: Python<'_>, level: &str, msg: &str) {
 }
 
 impl PyLibrary {
-    fn new(factory: Factory, sup: Py<PyAny>, bridge: Option<Py<PyAny>>) -> PyResult<Self> {
+    fn new(factory: Factory, sup: Py<PyAny>, bridge: Option<Py<PyAny>>, loader: Option<String>) -> PyResult<Self> {
         let inner = factory().map_err(|e| lib_err(&e))?;
-        let version = inner.version().to_owned();
+        let build = inner.version().to_owned();
+        let version = loader.filter(|l| !l.is_empty()).unwrap_or_else(|| build.clone());
         Ok(Self {
             inner: Mutex::new(inner),
             factory,
@@ -152,6 +156,7 @@ impl PyLibrary {
             link: Link::new(bridge),
             logged: Mutex::new(Vec::new()),
             version,
+            build,
         })
     }
 
@@ -235,10 +240,18 @@ fn task_id(task: &Bound<'_, PyAny>) -> Option<TaskId> {
 
 #[pymethods]
 impl PyLibrary {
-    /// The library version (reported in the shift's results).
+    /// The library version the shift's results report: the loader's name (`r1`, `r2`, ...), so the results, the
+    /// night's records and the library history name the same thing; the build that answers is [`Self::build`].
     #[getter]
     fn version(&self) -> &str {
         &self.version
+    }
+
+    /// The build that answers: `r1-rs` (the round-1 port) or `generic-rs-N` with the checker's device
+    /// (`generic-rs-2+gpu`); `jane_lib.build_info()` gives the commit and toolchain.
+    #[getter]
+    fn build(&self) -> &str {
+        &self.build
     }
 
     /// How many times a panic made the library start over.
@@ -544,10 +557,17 @@ fn log_checker_device(py: Python<'_>, models: &std::path::Path) {
 }
 
 /// Makes a library for the supervisor `sup`: `library` = `"r1"` (the round-1 port) or `"null"` (no answers);
-/// `models` = the package's `models/` directory.
+/// `models` = the package's `models/` directory; `loader` = the loader module's name (`r1`, `r2`, ...), reported as
+/// the library's `version`.
 #[pyfunction]
-#[pyo3(signature = (sup, library = "r1", models = None))]
-fn make(py: Python<'_>, sup: Py<PyAny>, library: &str, models: Option<PathBuf>) -> PyResult<PyLibrary> {
+#[pyo3(signature = (sup, library = "r1", models = None, loader = None))]
+fn make(
+    py: Python<'_>,
+    sup: Py<PyAny>,
+    library: &str,
+    models: Option<PathBuf>,
+    loader: Option<String>,
+) -> PyResult<PyLibrary> {
     let cfg = ccfg(sup.bind(py));
     let factory: Factory = match library {
         "null" => Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
@@ -560,13 +580,21 @@ fn make(py: Python<'_>, sup: Py<PyAny>, library: &str, models: Option<PathBuf>) 
         }
         other => return Err(PyValueError::new_err(format!("unknown library {other:?}"))),
     };
-    PyLibrary::new(factory, sup, None)
+    PyLibrary::new(factory, sup, None, loader)
 }
 
 /// Makes the generic library for the supervisor `sup`: `bridge` = the routine adapter module (its
-/// `handle(sup, request_json) -> reply_json`), `models_dir` = the package's `models/` directory.
+/// `handle(sup, request_json) -> reply_json`), `models_dir` = the package's `models/` directory, `loader` = the
+/// loader module's name (`r1`, `r2`, ...), reported as the library's `version`.
 #[pyfunction]
-fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: PathBuf) -> PyResult<PyLibrary> {
+#[pyo3(signature = (sup, bridge, models_dir, loader = None))]
+fn make_generic(
+    py: Python<'_>,
+    sup: Py<PyAny>,
+    bridge: Py<PyAny>,
+    models_dir: PathBuf,
+    loader: Option<String>,
+) -> PyResult<PyLibrary> {
     let mut cfg = ccfg(sup.bind(py));
     // The task id only selects a task module from the linked registry (`jl-tasks/*`); the generic skills never branch
     // on it, and a task with no module gets the full generic set.
@@ -575,7 +603,7 @@ fn make_generic(py: Python<'_>, sup: Py<PyAny>, bridge: Py<PyAny>, models_dir: P
     }
     let factory: Factory =
         Box::new(move || jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, jl_tasks::modules()));
-    PyLibrary::new(factory, sup, Some(bridge))
+    PyLibrary::new(factory, sup, Some(bridge), loader)
 }
 
 /// Build facts of this extension (target, profile, versions).

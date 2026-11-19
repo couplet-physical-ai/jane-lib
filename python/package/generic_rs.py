@@ -15,4 +15,5 @@ MODELS = Path(__file__).resolve().parents[1] / "models"
 
 
 def make(sup):
-    return jane_lib.make_generic(sup, bridge, MODELS)
+    # version = this loader's name (r1, r2, ...): a copy of this file as rK.py reports rK; lib.build names the build
+    return jane_lib.make_generic(sup, bridge, MODELS, loader=__name__.rpartition(".")[2])

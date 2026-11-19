@@ -48,6 +48,12 @@ class Module(unittest.TestCase):
     def test_error_kinds_are_the_closed_set(self) -> None:
         self.assertEqual(list(jane_lib.ERROR_KINDS), KINDS)
 
+    def test_version_names_the_loader_and_build_the_build(self) -> None:
+        lib = jane_lib.make(Sup(), "r1", MODELS, loader="r2")
+        self.assertEqual((lib.version, lib.build), ("r2", "r1-rs"))
+        lib = jane_lib.make(Sup(), "r1", MODELS)  # no loader name: the build's own
+        self.assertEqual((lib.version, lib.build), ("r1-rs", "r1-rs"))
+
     def test_unknown_library_is_refused(self) -> None:
         with self.assertRaises(Exception):  # noqa: B017 - ValueError or RuntimeError, either is a refusal
             jane_lib.make(Sup(), "no-such-library", MODELS)

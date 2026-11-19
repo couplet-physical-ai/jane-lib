@@ -58,21 +58,22 @@ ops/build-ext.sh dist/x86_64                                # the shipped x86_64
 
 CI runs all of it on Roadrunner (`.woodpecker/ci.yaml` → `ops/ci.sh`); check builds with `gh rr status`.
 
-## Packages: loader name and version
+## Packages: loader name, version and build
 
 A library package is `{library/rK.py, library/jane_lib.abi3.so, models/*}`; the supervisor loads
-`<package>.library.rK` and calls its `make(sup)`. The two names say different things:
+`<package>.library.rK` and calls its `make(sup)`.
 
-- the **loader name** `rK.py` is the package's round: K counts the nights that produced it (a base package is
-  round 1), whatever library family it carries; the night's library history and the supervisor's
-  `crystal.library` read it;
-- the **version** (`Library.version`, in every shift's results) names the build that answered: `r1-rs` (the
-  faithful port of round 1, `jl-r1`, packaged by `jl-r1/package/assemble.py`) or `generic-rs-N` (the generic
-  library, `jl-skills`, revision N, with the checker's device appended, e.g. `generic-rs-2+gpu`).
-
-So a round-1 package of the generic library loads as `library.r1` and reports `generic-rs-2`: both are right.
-`jane_lib.build_info()` (and `library/jane_lib.build.json` in an r1-rs package) says which commit and toolchain
-built the extension.
+- The **loader name** `rK.py` is the package's round: K counts the nights that produced it (a base package is
+  round 1), whatever library family it carries.
+- `Library.version`, reported in every shift's results, is the loader's name. The loader passes its own module
+  name (`loader=__name__.rpartition(".")[2]`), so a copy of the loader as `r2.py` reports `r2`. The shift results,
+  the night's records and the library history therefore name the same thing.
+- `Library.build` names the build that answered:
+  - `r1-rs`: the faithful port of round 1, `jl-r1`, packaged by `jl-r1/package/assemble.py`;
+  - `generic-rs-N`: the generic library, `jl-skills`, revision N, with the checker's device appended, e.g.
+    `generic-rs-2+gpu`.
+- `jane_lib.build_info()` (and `library/jane_lib.build.json` in an r1-rs package) says which commit and toolchain
+  built the extension.
 
 Crates the night's code gate treats as lab code (not edited by the night; the only ones where `unsafe` may appear):
 `jl-py` (`jl-py/`) and `jl-gpu` (`jl-gpu/`).
