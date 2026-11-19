@@ -54,6 +54,15 @@ Read from the environment when a checker loads (`jl-skills/src/checker/mod.rs`):
   `JL_CHECKER_DEVICE` the same for all four libraries. `delta` reuse is a different library under the same name
   (r1-rs's build string does not show it).
 
+## Frames in monitor and hold
+
+monitor and hold release the interpreter lock while the checker runs, so they read **copies** of the frames
+(`jl-py` `conv::frames_copied`): numpy's borrow flag stops other Rust code from writing an array, not another Python
+thread (a camera reader refilling its buffer), and the supervisor does not promise a fresh array per tick. The other
+hooks hold the lock and read the arrays in place. Measured cost (devbox, aarch64, a 640x480 RGB frame, `monitor` on a
+frame the checker answers from its cache, 2,500 calls): p50 0.026 -> 0.045 ms, p95 0.028 -> 0.054 ms per call with
+the top camera only (+0.019 ms, one memcpy of 0.9 MB); +0.075 ms p50 with three cameras.
+
 ## GPU kernels
 
 `jl-gpu/kernels/backbone.cu` is compiled to `backbone.ptx` (virtual `compute_70`, embedded in the extension) by

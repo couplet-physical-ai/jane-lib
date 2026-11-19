@@ -3,7 +3,9 @@
 //! The library package keeps a tiny `rK.py` whose `make(sup)` calls [`make`]; the returned object has the five hooks
 //! the supervisor calls (`monitor`, `hold`, `accept`, `decide`, `default_decide`) with the supervisor's own argument
 //! lists and answer dicts. Frames are read in place from the supervisor's numpy arrays (no copy when they are
-//! contiguous `uint8`). Recovery code comes back as a callable `run(sup, ex)` like the supervisor expects.
+//! contiguous `uint8`) by the hooks that hold the interpreter lock; monitor and hold release it for the checker and
+//! read copies (`conv::frames_copied`). Recovery code comes back as a callable `run(sup, ex)` like the supervisor
+//! expects.
 //!
 //! `unsafe`: this crate writes none. It denies `unsafe_code` instead of forbidding it only because the `PyO3` macros
 //! expand to `unsafe` FFI glue (documented by `PyO3`); every hand-written line is safe Rust.
@@ -286,13 +288,16 @@ impl PyLibrary {
         stage: &Bound<'py, PyAny>,
     ) -> Option<Bound<'py, PyDict>> {
         self.answer(py, "monitor", || {
-            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
+            // the checker runs without the interpreter lock (monitor and hold never call back into Python), so it
+            // reads copies of the frames: another Python thread may write into an array it handed over
+            let copies = conv::frame_arrays(frames)
+                .and_then(|arrays| conv::frames_copied(&arrays))
+                .map_err(|e| Failure::input(&e))?;
             let obs = Observation {
-                frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
+                frames: conv::owned_view(&copies).map_err(|e| Failure::input(&e))?,
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };
-            // the checker runs without the interpreter lock (monitor and hold never call back into Python)
             let ans = py.detach(|| self.lib().and_then(|mut lib| lib.monitor(&obs).map_err(Failure::from)))?;
             ans.map(|a| conv::monitor_dict(py, &a))
                 .transpose()
@@ -309,9 +314,12 @@ impl PyLibrary {
         stage: &Bound<'py, PyAny>,
     ) -> Option<Bound<'py, PyDict>> {
         self.answer(py, "hold", || {
-            let arrays = conv::frame_arrays(frames).map_err(|e| Failure::input(&e))?;
+            // read without the interpreter lock, as monitor: copies of the frames
+            let copies = conv::frame_arrays(frames)
+                .and_then(|arrays| conv::frames_copied(&arrays))
+                .map_err(|e| Failure::input(&e))?;
             let obs = Observation {
-                frames: conv::frames_view(&arrays).map_err(|e| Failure::input(&e))?,
+                frames: conv::owned_view(&copies).map_err(|e| Failure::input(&e))?,
                 sensors: conv::sensors(sensors),
                 stage: conv::stage(stage),
             };

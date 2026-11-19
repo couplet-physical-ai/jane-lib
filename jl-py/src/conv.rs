@@ -155,21 +155,75 @@ pub(crate) fn frame_arrays<'py>(frames: &Bound<'py, PyAny>) -> PyResult<Vec<(Str
     Ok(out)
 }
 
-/// Borrowed frames over the arrays from [`frame_arrays`] (no copy).
+/// One array as a frame over its own buffer.
+///
+/// # Errors
+/// A frame that is not `H x W x 3` or `H x W x 4` (`ValueError`, which the hooks count as `input`).
+fn frame_of<'a>(name: &str, arr: &'a PyReadonlyArray3<'_, u8>) -> PyResult<Frame<'a>> {
+    let bad = |why: String| PyValueError::new_err(format!("frame {name}: {why}"));
+    let &[h, w, c] = arr.shape() else {
+        return Err(bad(format!("shape {:?}", arr.shape())));
+    };
+    let ch = Channels::from_count(c).map_err(|e| bad(e.to_string()))?;
+    let px = arr.as_slice().map_err(|e| bad(e.to_string()))?;
+    Frame::new(h, w, ch, px).map_err(|e| bad(e.to_string()))
+}
+
+/// Borrowed frames over the arrays from [`frame_arrays`] (no copy), for hooks that run holding the interpreter lock.
 ///
 /// # Errors
 /// A frame that is not `H x W x 3` or `H x W x 4` (`ValueError`, which the hooks count as `input`).
 pub(crate) fn frames_view<'a>(arrays: &'a [(String, PyReadonlyArray3<'_, u8>)]) -> PyResult<Frames<'a>> {
     let mut f = Frames::new();
     for (name, arr) in arrays {
-        let bad = |why: String| PyValueError::new_err(format!("frame {name}: {why}"));
-        let &[h, w, c] = arr.shape() else {
-            return Err(bad(format!("shape {:?}", arr.shape())));
-        };
-        let ch = Channels::from_count(c).map_err(|e| bad(e.to_string()))?;
-        let px = arr.as_slice().map_err(|e| bad(e.to_string()))?;
-        let frame = Frame::new(h, w, ch, px).map_err(|e| bad(e.to_string()))?;
-        f.insert(jl_core::CameraId::new(name.clone()), frame);
+        f.insert(jl_core::CameraId::new(name.clone()), frame_of(name, arr)?);
+    }
+    Ok(f)
+}
+
+/// A frame copied out of the supervisor's array.
+#[derive(Debug)]
+pub(crate) struct OwnedFrame {
+    camera: jl_core::CameraId,
+    height: usize,
+    width: usize,
+    channels: Channels,
+    pixels: Vec<u8>,
+}
+
+/// The arrays from [`frame_arrays`] copied into buffers of the shim's own, for hooks that run with the interpreter
+/// lock released (monitor, hold): numpy's borrow flag keeps other Rust code from writing an array, not another
+/// Python thread (a camera reader that refills its buffer), so a borrowed frame could change while the checker reads
+/// it. A 640 x 480 RGB frame is 0.9 MB, one copy (see `ops/README.md` for the measured cost).
+///
+/// # Errors
+/// A frame that is not `H x W x 3` or `H x W x 4` (`ValueError`, which the hooks count as `input`).
+pub(crate) fn frames_copied(arrays: &[(String, PyReadonlyArray3<'_, u8>)]) -> PyResult<Vec<OwnedFrame>> {
+    arrays
+        .iter()
+        .map(|(name, arr)| {
+            let f = frame_of(name, arr)?;
+            Ok(OwnedFrame {
+                camera: jl_core::CameraId::new(name.clone()),
+                height: f.height(),
+                width: f.width(),
+                channels: f.channels(),
+                pixels: f.pixels().to_vec(),
+            })
+        })
+        .collect()
+}
+
+/// Frames over the copies from [`frames_copied`].
+///
+/// # Errors
+/// Never for copies of valid frames (each was checked when it was copied); `ValueError` otherwise.
+pub(crate) fn owned_view(frames: &[OwnedFrame]) -> PyResult<Frames<'_>> {
+    let mut f = Frames::new();
+    for o in frames {
+        let frame = Frame::new(o.height, o.width, o.channels, &o.pixels)
+            .map_err(|e| PyValueError::new_err(format!("frame {}: {e}", o.camera)))?;
+        f.insert(o.camera.clone(), frame);
     }
     Ok(f)
 }
