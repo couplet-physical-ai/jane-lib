@@ -29,6 +29,7 @@ import sys
 import numpy as np
 
 ARMS = ("left", "right")
+MAX_SKIP_POSITIONS = 4   # the filter set's bound on skipped fixed positions (jl-core MAX_SKIP_POSITIONS)
 
 
 # ------------------------------------------------------------------------------------------------ wire
@@ -337,6 +338,8 @@ def _spots0(st, k, place=None) -> list:
 def set_filters(sup, st, a) -> dict:
     """Data the routine's own candidate choices are filtered by (the whole set, replacing the previous one)."""
     f = dict(a.get("filters") or {})
+    if len(f.get("skip_positions") or ()) > MAX_SKIP_POSITIONS:   # the wire's bound: refused whole, nothing applied
+        raise ValueError(f"{len(f['skip_positions'])} skip_positions, at most {MAX_SKIP_POSITIONS}")
     st._jl_filters = f
     if family(st) == "box" and (f.get("step") is None or f.get("step") == _step_now(st)):
         spots0 = _spots0(st, _step_now(st))

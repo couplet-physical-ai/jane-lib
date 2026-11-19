@@ -12,7 +12,7 @@ from .failures import Cause, Failure, Occupancy, Stage
 MAX_DECISIONS = 8            # decisions per step; the next one gives up
 MAX_RUN_DECISIONS = 24       # decisions per run (every step together); the next one gives up
 MAX_YAW_WINDOWS = 2          # yaw windows per arm
-MAX_SKIPS = 4                # fixed place positions skipped at most
+MAX_SKIPS = 4                # fixed place positions skipped at most (the filter set's bound on the wire)
 HAND_RECENT_TICKS = 9        # monitor ticks (about 3 s) after a hand was seen
 GRIP_STEP = 0.01             # m of grip depth added per deeper regrasp
 GRIP_EXTRA_MAX = 0.02        # m: its cap

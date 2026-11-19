@@ -19,7 +19,8 @@ use std::time::Instant;
 use jl_core::{
     Action, Arm, Attempt, AttemptFacts, BoxItem, CameraId, Channels, DecisionPoint, Description, ErrorCounts,
     ErrorKind, FilterSet, Frame, Frames, Items, Leftover, Library, LookAnswer, Observation, Occupant, PointCloud,
-    Points, RoutineError, RoutineReply, RoutineRequest, RoutineResult, Step, StepOutcome, ToolPose, Verdict, Verified,
+    Points, RoutineError, RoutineReply, RoutineRequest, RoutineResult, Step, StepIndex, StepOutcome, ToolPose, Verdict,
+    Verified,
 };
 use jl_skills::library::{GATE_WINDOW, Generic, HAND_GATE};
 use serde::Deserialize;
@@ -129,7 +130,7 @@ impl Script {
             RoutineRequest::PlaceLeftover => RoutineReply::Leftover(Leftover { item: first }),
             RoutineRequest::PlaceOccupant => RoutineReply::Occupant(Occupant {
                 item: first,
-                step: Some(1),
+                step: Some(StepIndex::new(1)),
             }),
             RoutineRequest::PushAside(_) | RoutineRequest::MoveAside(_) | RoutineRequest::Relocate(_) => {
                 RoutineReply::Step(StepOutcome {
@@ -331,14 +332,14 @@ fn each_step_starts_fresh() -> Result<(), String> {
         .last()
         .cloned()
         .ok_or("nothing pushed")?;
-    if last0.step != Some(0) || last0.skip_positions.is_empty() || last0.yaw_windows.is_empty() {
+    if last0.step != Some(StepIndex::FIRST) || last0.skip_positions.is_empty() || last0.yaw_windows.is_empty() {
         return Err(format!("step 0 filters: {last0:?}"));
     }
     // step 1 runs with no decision; the routine is at step 2 at the next decision point
     for index in [1, 2] {
         let mut d = at.lock().unwrap_or_else(PoisonError::into_inner);
         let mut s = st.clone();
-        s.index = index;
+        s.index = StepIndex::new(index);
         s.positions = 0;
         d.step = Some(s);
     }
@@ -356,11 +357,11 @@ fn each_step_starts_fresh() -> Result<(), String> {
         .cloned()
         .ok_or("nothing pushed")?;
     let fresh = FilterSet {
-        step: Some(2),
+        step: Some(StepIndex::new(2)),
         pick_item: last2.pick_item,
         ..FilterSet::default()
     };
-    if last2 != fresh || last2.pick_item.is_none_or(|h| h.step != 2) {
+    if last2 != fresh || last2.pick_item.is_none_or(|h| h.step != StepIndex::new(2)) {
         return Err(format!("step 2 filters carry another step's state: {last2:?}"));
     }
     let shared = lib.shared();
@@ -368,7 +369,7 @@ fn each_step_starts_fresh() -> Result<(), String> {
         let s = shared.lock().unwrap_or_else(PoisonError::into_inner);
         (s.mem.decisions(), s.step())
     };
-    if decisions != 1 || step != Some(2) {
+    if decisions != 1 || step != Some(StepIndex::new(2)) {
         return Err(format!("step 2 memory: {decisions} decisions at step {step:?}"));
     }
     Ok(())
@@ -545,7 +546,7 @@ struct CaseAttempt {
     reason: String,
     /// The routine moves to this step (with no fixed positions) before the attempt's decision point.
     #[serde(default)]
-    step: Option<u32>,
+    step: Option<StepIndex>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]

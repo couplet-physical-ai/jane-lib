@@ -229,6 +229,14 @@ def test_bridge_keeps_fixed_positions_per_step_and_gates_filters_by_step():
     assert st.choose_arm(None) == ("right", ("pose", 0.0))
 
 
+def test_bridge_refuses_more_skipped_positions_than_the_wire_bound():
+    sup = _BoxSup()
+    st = sup.stask
+    r = bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "skip_positions": [0, 1, 2, 3, 4]}})
+    assert r["kind"] == "error" and "at most 4" in r["reason"]
+    assert st.cur["place"]["spots"] == [[1, 1], [2, 2], [3, 3]] and not getattr(st, "_jl_filters", None)
+
+
 def test_bridge_arm_first_uses_the_routines_own_choice_and_restores_it():
     sup = _BoxSup()
     st = sup.stask

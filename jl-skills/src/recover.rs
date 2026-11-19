@@ -12,8 +12,8 @@ use jl_core::bounded::{Limit, Tally};
 use jl_core::{
     Arm, AskError, BoxItem, CameraPoints, Description, Disc, ErrorCounts, ErrorKind, FilterSet, ItemHint, Items, Look,
     LookBehind, MarkSearchRegion, MarkStepDone, Metres, MoveAside, ObjectModel, PlaceLeftover, PlaceOccupant,
-    PushAside, Radians, Region, Relocate, Report, Routine, RoutineFamily as Family, SetFilters, SetGripDepth,
-    SetObject, SetRegionHalf, Square, WristLook, YawWindow, Zone,
+    PositionIndex, PushAside, Radians, Region, RegionKey, Relocate, Report, Routine, RoutineFamily as Family,
+    SetFilters, SetGripDepth, SetObject, SetRegionHalf, Square, StepIndex, WristLook, YawWindow, Zone,
 };
 use serde::Serialize;
 
@@ -23,11 +23,11 @@ use crate::ladder::{Facts, MAX_RUN_DECISIONS, Memory, Plan, Strategy};
 use crate::tasks::TaskModule;
 
 /// The routine's pick region key.
-pub const PICK: &str = "pick";
+pub const PICK: RegionKey = RegionKey::PICK;
 /// The routine's place region key.
-pub const PLACE: &str = "place";
+pub const PLACE: RegionKey = RegionKey::PLACE;
 /// The camera the library's own perception reads.
-pub const TOP_CAMERA: &str = "top";
+pub const TOP_CAMERA: &str = jl_core::CameraId::TOP;
 
 /// Searched round the pick region for a moved or dropped item.
 pub const SEARCH_EXTRA: Metres = Metres::new(0.13);
@@ -108,7 +108,7 @@ pub struct ObjectState {
 pub struct Shared {
     /// The routine's description at the last decision point.
     pub desc: Option<Description>,
-    step: Option<u32>,
+    step: Option<StepIndex>,
     /// The candidate filters of the current step (sent whole on every change).
     pub filters: FilterSet,
     /// Object notes.
@@ -123,7 +123,7 @@ pub struct Shared {
 impl Shared {
     /// Enters the routine's current step (None: a routine with no steps). A new step starts a fresh memory, filter
     /// set and grip-depth note; the run's object notes, decision budget and error counts stay.
-    pub fn enter_step(&mut self, step: Option<u32>) {
+    pub fn enter_step(&mut self, step: Option<StepIndex>) {
         if self.step != step {
             self.step = step;
             self.mem = Memory::default();
@@ -137,7 +137,7 @@ impl Shared {
 
     /// The current step (None: a routine with no steps).
     #[must_use]
-    pub const fn step(&self) -> Option<u32> {
+    pub const fn step(&self) -> Option<StepIndex> {
         self.step
     }
 
@@ -312,7 +312,7 @@ pub enum Detail {
     /// Fixed positions skipped.
     SkipPositions {
         /// Their indices.
-        skip_positions: Vec<u32>,
+        skip_positions: Vec<PositionIndex>,
     },
     /// A leftover in the place.
     Leftover {
@@ -331,7 +331,7 @@ pub enum Detail {
         occupant: bool,
         /// Its step.
         #[serde(skip_serializing_if = "Option::is_none")]
-        to_step: Option<u32>,
+        to_step: Option<StepIndex>,
         /// The routine moved it.
         #[serde(skip_serializing_if = "Option::is_none")]
         moved: Option<bool>,
@@ -374,7 +374,7 @@ fn push_filters<R: Routine>(r: &mut R, s: &Shared) -> Result<(), AskError> {
     })
 }
 
-fn region<'a>(s: &'a Shared, key: &str) -> Option<&'a Region> {
+fn region<'a>(s: &'a Shared, key: &RegionKey) -> Option<&'a Region> {
     s.desc.as_ref().and_then(|d| d.regions.get(key))
 }
 
@@ -413,21 +413,21 @@ fn relaxed(s: &Shared, items: &[BoxItem]) -> Option<BoxItem> {
 }
 
 fn set_hint(s: &mut Shared, item: Option<BoxItem>) {
-    let step = s.step().unwrap_or(0);
+    let step = s.step().unwrap_or(StepIndex::FIRST);
     s.filters.pick_item = item.map(|item| ItemHint { item, step });
 }
 
 fn points<R: Routine>(
     r: &mut R,
-    key: &str,
+    key: &RegionKey,
     widen: Metres,
     below: Metres,
     above: Metres,
     n: u32,
 ) -> Result<Vec<[f64; 3]>, AskError> {
     let req = CameraPoints {
-        camera: TOP_CAMERA.to_owned(),
-        key: key.to_owned(),
+        camera: jl_core::CameraId::new(TOP_CAMERA),
+        key: key.clone(),
         widen: widen.get(),
         below: below.get(),
         above: above.get(),
@@ -448,7 +448,7 @@ fn look_again<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts, task: Option<&dy
     match x.family {
         Family::Box => {
             let items = r.ask(Look {
-                key: PICK.to_owned(),
+                key: PICK,
                 widen: SEARCH_EXTRA.get(),
             })?;
             let (it, routine) = target_of(s, &items);
@@ -474,7 +474,7 @@ fn spheres_round<R: Routine>(
 ) -> Result<(Vec<g::Sphere>, bool), AskError> {
     let pts = points(
         r,
-        PICK,
+        &PICK,
         SEARCH_EXTRA + SEARCH_MARGIN,
         SEARCH_BAND,
         SEARCH_BAND,
@@ -508,7 +508,7 @@ fn spheres_round<R: Routine>(
 }
 
 fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskModule>) -> Res {
-    let (Some(pick), place) = (region(s, PICK).copied(), region(s, PLACE).copied()) else {
+    let (Some(pick), place) = (region(s, &PICK).copied(), region(s, &PLACE).copied()) else {
         return skip(Skip::NoPickRegion);
     };
     let Some(&ObjectModel::Sphere { radius, mass }) = object(s) else {
@@ -568,7 +568,7 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     let need = d + WIDEN_MARGIN.get();
     let widen = if need > h0 {
         r.ask(SetRegionHalf {
-            key: PICK.to_owned(),
+            key: PICK,
             half: [need, need],
         })?;
         Some(Metres::new((need * 1e3).round_ties_even() / 1e3))
@@ -602,7 +602,7 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
         Family::Box => {
             let near = s.filters.pick_item.map(|h| [h.item.center[0], h.item.center[1]]);
             let req = WristLook {
-                key: PICK.to_owned(),
+                key: PICK,
                 widen: WRIST_WIDEN.get(),
                 near,
                 arm: None,
@@ -612,7 +612,7 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             let (items, how) = if first.target_item().is_none() {
                 (
                     r.ask(LookBehind {
-                        key: PICK.to_owned(),
+                        key: PICK,
                         widen: WRIST_WIDEN.get(),
                     })?,
                     How::Behind,
@@ -630,11 +630,11 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             })
         }
         Family::Sphere | Family::Other => {
-            let (Some(pick), Some(arm)) = (region(s, PICK).copied(), x.arm) else {
+            let (Some(pick), Some(arm)) = (region(s, &PICK).copied(), x.arm) else {
                 return skip(Skip::NoPickRegionOrArm);
             };
             let req = WristLook {
-                key: PICK.to_owned(),
+                key: PICK,
                 widen: WRIST_WIDEN.get(),
                 near: Some(pick.center),
                 arm: Some(arm),
@@ -665,9 +665,7 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
 fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
     match x.family {
         Family::Box => {
-            let key = step_info(s)
-                .and_then(|st| st.check_region.clone())
-                .unwrap_or_else(|| PLACE.to_owned());
+            let key = step_info(s).and_then(|st| st.check_region.clone()).unwrap_or(PLACE);
             let seen = r.ask(WristLook {
                 key,
                 widen: 0.0,
@@ -679,17 +677,17 @@ fn check_place<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             if in_place {
                 // the routine reports the step done on its next attempt
                 r.ask(MarkStepDone {
-                    step: s.step().unwrap_or(0),
+                    step: s.step().unwrap_or(StepIndex::FIRST),
                 })?;
             }
             done(Detail::CheckPlace { in_place })
         }
         Family::Sphere | Family::Other => {
-            let (Some(place), Some(arm)) = (region(s, PLACE).copied(), x.arm) else {
+            let (Some(place), Some(arm)) = (region(s, &PLACE).copied(), x.arm) else {
                 return skip(Skip::NoPlaceRegionOrArm);
             };
             let req = WristLook {
-                key: PLACE.to_owned(),
+                key: PLACE,
                 widen: 0.0,
                 near: Some(place.center),
                 arm: Some(arm),
@@ -750,13 +748,13 @@ fn regrasp_deeper<R: Routine>(r: &mut R, s: &mut Shared) -> Res {
 }
 
 fn other_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure, x: &Facts) -> Res {
-    let Some(place) = region(s, PLACE).copied() else {
+    let Some(place) = region(s, &PLACE).copied() else {
         return skip(Skip::NoPlaceRegion);
     };
     if step_info(s).is_some_and(|st| st.positions > 0) {
         return skip(Skip::FixedPositions);
     }
-    let pts = points(r, PLACE, Metres::ZERO, SPOT_BELOW, SPOT_ABOVE, SPOT_POINTS)?;
+    let pts = points(r, &PLACE, Metres::ZERO, SPOT_BELOW, SPOT_ABOVE, SPOT_POINTS)?;
     let near: Vec<[f64; 3]> = pts
         .iter()
         .filter(|p| (p[2] - place.surface_z).abs() < SPOT_SURFACE_BAND.get())
@@ -813,10 +811,10 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
     };
     match occ {
         Occupancy::PositionTaken => {
-            s.filters.skip_positions = s.mem.skip_positions().to_vec();
+            s.filters.skip_positions = s.mem.skip_positions().clone();
             push_filters(r, s)?;
             done(Detail::SkipPositions {
-                skip_positions: s.mem.skip_positions().to_vec(),
+                skip_positions: s.mem.skip_positions().as_slice().to_vec(),
             })
         }
         Occupancy::Leftover => {
@@ -859,10 +857,7 @@ fn clear_spot<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure) -> Res {
 }
 
 fn clear_way<R: Routine>(r: &mut R, s: &Shared) -> Res {
-    let seen = r.ask(Look {
-        key: PICK.to_owned(),
-        widen: 0.0,
-    })?;
+    let seen = r.ask(Look { key: PICK, widen: 0.0 })?;
     let tgt = seen
         .target_item()
         .or_else(|| s.filters.pick_item.map(|h| h.item))

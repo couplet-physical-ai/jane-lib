@@ -5,8 +5,9 @@
 //! when the routine's step changes (one-step routines keep one memory for the run).
 
 use jl_core::FailureStage as Stage;
+pub use jl_core::bounded::Bounded;
 use jl_core::bounded::{Limit, NoRepeat, Tally};
-use jl_core::{Action, Arm, Confidence, Metres, Radians, RoutineFamily as Family};
+use jl_core::{Action, Arm, Confidence, Metres, PositionIndex, Radians, RoutineFamily as Family, SkipPositions};
 use serde::Serialize;
 
 use crate::failures::{Cause, Class, Failure, Occupancy};
@@ -17,8 +18,8 @@ pub const MAX_DECISIONS: u32 = 8;
 pub const MAX_RUN_DECISIONS: u32 = 24;
 /// Yaw windows per arm.
 pub const MAX_YAW_WINDOWS: usize = 2;
-/// Fixed place positions skipped at most.
-pub const MAX_SKIPS: usize = 4;
+/// Fixed place positions skipped at most (the filter set's bound on the wire).
+pub const MAX_SKIPS: usize = jl_core::MAX_SKIP_POSITIONS;
 /// Monitor ticks (about 3 s) after a hand was seen during which a hand counts as recent.
 pub const HAND_RECENT_TICKS: u32 = 9;
 /// Grip depth added per deeper regrasp.
@@ -27,46 +28,6 @@ pub const GRIP_STEP: Metres = Metres::new(0.01);
 pub const GRIP_EXTRA_MAX: Metres = Metres::new(0.02);
 /// Width of the yaw buckets that tell one yaw window from another.
 pub const YAW_BUCKET: Radians = Radians::from_degrees(30.0);
-
-/// A list that holds at most `N` items (a push beyond is refused).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bounded<T, const N: usize>(Vec<T>);
-
-impl<T, const N: usize> Default for Bounded<T, N> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<T, const N: usize> Bounded<T, N> {
-    /// Adds an item; false (and nothing added) when full.
-    pub fn push(&mut self, t: T) -> bool {
-        if self.0.len() < N {
-            self.0.push(t);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The items.
-    #[must_use]
-    pub fn as_slice(&self) -> &[T] {
-        &self.0
-    }
-
-    /// How many.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    /// None yet.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
 
 /// A recovery strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -209,7 +170,7 @@ pub struct Memory {
     place_seen: bool,
     last_stage: Option<Stage>,
     yaw_windows: Bounded<(Arm, Radians), { 2 * MAX_YAW_WINDOWS }>,
-    skip_positions: Bounded<u32, MAX_SKIPS>,
+    skip_positions: SkipPositions,
     grip_extra: Metres,
 }
 
@@ -244,8 +205,8 @@ impl Memory {
 
     /// Fixed place positions skipped.
     #[must_use]
-    pub fn skip_positions(&self) -> &[u32] {
-        self.skip_positions.as_slice()
+    pub const fn skip_positions(&self) -> &SkipPositions {
+        &self.skip_positions
     }
 
     /// Grip depth added.
@@ -432,7 +393,7 @@ pub fn plan(failure: &Failure, facts: &Facts, mem: &mut Memory) -> Plan {
         if !applicable(s, f, x, mem) {
             continue;
         }
-        let repeat_ok = matches!(s, S::ClearSpot) && position_taken && mem.skip_positions.len() < MAX_SKIPS;
+        let repeat_ok = matches!(s, S::ClearSpot) && position_taken && !mem.skip_positions.is_full();
         match mem.tried.try_insert(tried_key(s, f, x)) {
             Ok(_) => {}
             Err(_) if repeat_ok => {}
@@ -460,7 +421,7 @@ pub fn plan(failure: &Failure, facts: &Facts, mem: &mut Memory) -> Plan {
         S::RegraspDeeper => mem.grip_extra = (mem.grip_extra + GRIP_STEP).min(GRIP_EXTRA_MAX),
         S::ClearSpot if position_taken => {
             let n = u32::try_from(mem.skip_positions.len()).unwrap_or(u32::MAX);
-            mem.skip_positions.push(n);
+            mem.skip_positions.push(PositionIndex::new(n));
         }
         S::ClearSpot
         | S::LookAgain

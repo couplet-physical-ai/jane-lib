@@ -17,7 +17,10 @@
 //! What the crate guarantees by construction:
 //! - probabilities are finite and inside `[0, 1]` ([`Prob`]);
 //! - a give-up cannot carry recovery code, only a retry can ([`Decision`], [`Step`]);
-//! - counters saturate instead of overflowing and report when their limit is reached ([`bounded`]);
+//! - counters saturate instead of overflowing and report when their limit is reached ([`bounded`]), and lists that
+//!   cross the wire hold at most their bound ([`bounded::Bounded`], e.g. [`SkipPositions`]);
+//! - region keys, step indices and place-position indices are types of their own ([`RegionKey`], [`StepIndex`],
+//!   [`PositionIndex`]; plain strings and integers on the wire);
 //! - a retry key can be tried once only ([`bounded::NoRepeat`]);
 //! - a bridge request is paired with its reply type, and a reply of another kind is one error ([`Request`],
 //!   [`Routine::ask`]);
@@ -51,10 +54,10 @@ pub use answer::{
 pub use bridge::{
     ArmPose, AskError, AskLook, AttemptFacts, BoxItem, CameraPoints, Describe, Description, Disc, FilterSet, ItemHint,
     Items, LOOK_TEXT_MAX, LastAttempt, Leftover, Look, LookAnswer, LookBehind, LookChoice, LookError, LookQuestion,
-    LookText, MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, Occupant, PlaceLeftover, PlaceOccupant,
-    PointCloud, PushAside, Region, Relocate, Request, RoutineFamily, RoutineReply, RoutineRequest, SetFilters,
-    SetGripDepth, SetObject, SetRegionHalf, Square, StepInfo, StepOutcome, ToolPose, Verified, VerifyPlace, WristLook,
-    YawWindow, Zone,
+    LookText, MAX_SKIP_POSITIONS, MarkSearchRegion, MarkStepDone, MoveAside, ObjectModel, Occupant, PlaceLeftover,
+    PlaceOccupant, PointCloud, PositionIndex, PushAside, Region, RegionKey, Relocate, Request, RoutineFamily,
+    RoutineReply, RoutineRequest, SetFilters, SetGripDepth, SetObject, SetRegionHalf, SkipPositions, Square, StepIndex,
+    StepInfo, StepOutcome, ToolPose, Verified, VerifyPlace, WristLook, YawWindow, Zone,
 };
 pub use errors::{ErrorCounts, ErrorKind};
 pub use failure::FailureStage;
