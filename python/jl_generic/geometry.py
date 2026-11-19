@@ -23,6 +23,8 @@ SPOT_HEIGHT = 0.008    # m above the support counts as occupied
 SPHERE_ABOVE = (0.003, 0.05)   # m: a sphere search keeps points this far above the support plane
 SIZE_HEIGHT_FRAC, SIZE_HEIGHT_MIN = 0.3, 0.01   # relaxed size match: height tolerance (fraction, or m if larger)
 SIZE_FACE_SLACK = 0.03         # m: relaxed size match: the top face may exceed the size's by this much
+SIZE_FACE_MIN_FRAC = 0.5       # relaxed size match: each top-face extent is at least this fraction of the size's
+                               # (a wall, a rim or a board seen edge-on is a sliver of its footprint, not the item)
 
 
 class Lcg:
@@ -264,9 +266,23 @@ def free_spots(pts: np.ndarray, plane: Plane | None, center_xy, half_xy, footpri
     return out
 
 
+def footprint_reach(size, faces) -> float:
+    """Half the largest top-face extent of a known size over its allowed faces (m; 0 without a face): how far outside a
+    region the centre of an item of that size can lie while its footprint still reaches into the region."""
+    reach = 0.0
+    for hk in faces:
+        if not 0 <= int(hk) < len(size):
+            continue
+        for j, v in enumerate(size):
+            if j != int(hk):
+                reach = max(reach, 0.5 * float(v))
+    return reach
+
+
 def size_distance(item: dict, size, faces) -> float:
     """How far a perceived box item (top-face extents, height) is from a known size standing on any allowed face, with
-    a relaxed tolerance (m; inf = not this item)."""
+    a relaxed tolerance (m; inf = not this item): its height within SIZE_HEIGHT_FRAC (or SIZE_HEIGHT_MIN), each
+    top-face extent at most SIZE_FACE_SLACK above and at least SIZE_FACE_MIN_FRAC of the size's on that face."""
     best = math.inf
     for hk in faces:
         hgt = float(size[hk])
@@ -274,6 +290,8 @@ def size_distance(item: dict, size, faces) -> float:
         if abs(item["height"] - hgt) > max(SIZE_HEIGHT_MIN, SIZE_HEIGHT_FRAC * hgt):
             continue
         if item["major"] > rest[0] + SIZE_FACE_SLACK or item["minor"] > rest[1] + SIZE_FACE_SLACK:
+            continue
+        if item["major"] < SIZE_FACE_MIN_FRAC * rest[0] or item["minor"] < SIZE_FACE_MIN_FRAC * rest[1]:
             continue
         d = abs(item["height"] - hgt) + 0.5 * (abs(item["major"] - rest[0]) + abs(item["minor"] - rest[1]))
         best = min(best, d)

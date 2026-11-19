@@ -67,6 +67,25 @@ def box_at(step: int, positions: int = 0, check: str | None = None) -> dict:
 
 NOT_SEEN = "item not seen at the pick region"
 NO_IK = "no collision-free ik (pre-grasp: ik failed)"
+# stand-ins (a tall jar standing on its bottom face only): a look plants an item matched to the master's size only after
+# a not-seen or partly-seen failure, never a sliver of the master's footprint or an item far from the pick region
+JAR = {"family": "box", "object": {"kind": "box", "size": [0.072, 0.068, 0.155], "mass": 0.4, "faces": [2]},
+       "regions": {"pick": {"center": [0.48, 0.08], "half": [0.14, 0.105], "surface_z": 0.78},
+                   "place": {"center": [0.42, 0.33], "half": [0.015, 0.015], "surface_z": 0.784}},
+       "step": {"index": 0, "count": 1, "positions": 0, "clear_region": None, "check_region": None,
+                "aside_region": None, "grip_depth": 0.06},
+       "cameras": ["top", "wrist_l", "wrist_r"], "work_order": "stand the jar in the crate", "robot_xy": None}
+LYING = "the item is lying on its side"
+
+
+def blob(x, y, major, minor, h):
+    return {"center": [x, y, 0.78 + h], "major": major, "minor": minor, "height": h, "yaw": 0.0, "cells": 150,
+            "partial": False}
+
+
+WALL = blob(0.566, 0.279, 0.076, 0.008, 0.1138)        # a thin wall-like blob beside the crate, outside the pick region
+LYING_JAR = blob(0.5021, 0.116, 0.1623, 0.0786, 0.068)  # the jar on its side: no match on its one allowed face
+STANDING_JAR = blob(0.47, 0.09, 0.073, 0.069, 0.152)   # a jar standing in the pick region
 CASES = [
     {"name": "sphere ladders", "desc": SPHERE, "items": {"items": [item(0.41, 0.11)], "target": None},
      "attempts": [{"reason": r} for r in [
@@ -96,6 +115,18 @@ CASES = [
      "attempts": [{"reason": NOT_SEEN}]},
     {"name": "describe of another kind", "desc": SPHERE, "items": {"items": [], "target": None},
      "wrong": ["describe"], "attempts": [{"reason": NOT_SEEN}]},
+    {"name": "stand-in: an unknown failure", "desc": JAR, "items": {"items": [WALL, LYING_JAR], "target": None},
+     "attempts": [{"reason": LYING}, {"reason": LYING}, {"reason": NOT_SEEN}]},
+    {"name": "stand-in: not seen, then unknown", "desc": JAR,
+     "items": {"items": [WALL, STANDING_JAR, LYING_JAR], "target": None},
+     "attempts": [{"reason": NOT_SEEN}, {"reason": LYING}, {"reason": LYING}, {"reason": "item only partly seen"}]},
+    {"name": "stand-in: a sliver and an item far out", "desc": JAR,
+     "items": {"items": [blob(0.50, 0.10, 0.076, 0.008, 0.114), blob(0.48, 0.225, 0.072, 0.068, 0.155)],
+               "target": None},
+     "attempts": [{"reason": NOT_SEEN}, {"reason": "item only partly seen"}]},
+    {"name": "stand-in: the routine's own target", "desc": JAR,
+     "items": {"items": [WALL, blob(0.48, 0.30, 0.072, 0.068, 0.155)], "target": 1},
+     "attempts": [{"reason": LYING}, {"reason": LYING}]},
 ]
 
 

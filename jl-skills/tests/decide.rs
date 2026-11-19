@@ -8,7 +8,9 @@
 //! - monitor and hold on frame sequences: a hand that stays, a hand at the start, an unfamiliar bench, a checker that
 //!   fails;
 //! - the decisions, requests and recovery reports agree with the Python build's on scripted cases
-//!   (`tests/fixtures/recovery-cases.json`, written by `python/make_recovery_cases.py`).
+//!   (`tests/fixtures/recovery-cases.json`, written by `python/make_recovery_cases.py`);
+//! - stand-ins: a look plants an item matched to the master's size only after a not-seen or partly-seen failure, never
+//!   a sliver of the master's footprint or an item far from the pick region; after any other failure it clears the hint.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use jl_core::{
-    Action, Arm, Attempt, AttemptFacts, BoxItem, CameraId, Channels, DecisionPoint, Description, ErrorCounts,
+    Action, Arm, Attempt, AttemptFacts, BoxItem, CameraId, Caption, Channels, DecisionPoint, Description, ErrorCounts,
     ErrorKind, FilterSet, Frame, Frames, Items, Leftover, Library, LookAnswer, Observation, Occupant, PointCloud,
     Points, RoutineError, RoutineReply, RoutineRequest, RoutineResult, Step, StepIndex, StepOutcome, ToolPose, Verdict,
     Verified,
@@ -472,7 +474,7 @@ fn monitor_and_hold_on_frame_sequences() -> Result<(), String> {
     let is_hand = |h: &Option<f64>| h.is_some_and(|p| p >= HAND_GATE);
     // a hand that stays in view at a modest raw 0.8, through monitor ticks and then a long hold: always a hand
     let mut lib = hand_lib(vec![Some(0.8)])?;
-    if <Lib as Library<BridgeOnly>>::version(&lib) != "generic-rs-2+cpu" {
+    if <Lib as Library<BridgeOnly>>::version(&lib) != "generic-rs-3+cpu" {
         return Err("the version names the checker's device".to_owned());
     }
     let mut seq = vec![true; n];
@@ -648,6 +650,169 @@ fn asking_the_look_skill_without_one_is_no_answer() -> Result<(), String> {
     let got = jl_skills::look::ask(&mut routine, jl_core::LookQuestion::Hand, true);
     if got.is_some() || routine.ops != ["ask_look"] {
         return Err(format!("{got:?} {:?}", routine.ops));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ stand-ins
+
+/// A tall jar standing on its bottom face only, picked from a bench region (a first-time task's shape).
+const JAR_DESC: &str = r#"{"family": "box", "object": {"kind": "box", "size": [0.072, 0.068, 0.155], "mass": 0.4, "faces": [2]},
+  "regions": {"pick": {"center": [0.48, 0.08], "half": [0.14, 0.105], "surface_z": 0.78},
+              "place": {"center": [0.42, 0.33], "half": [0.015, 0.015], "surface_z": 0.784}},
+  "step": {"index": 0, "count": 1, "positions": 0, "clear_region": null, "check_region": null,
+           "aside_region": null, "grip_depth": 0.06},
+  "cameras": ["top", "wrist_l", "wrist_r"], "work_order": "stand the jar in the crate"}"#;
+
+const LYING: &str = "the item is lying on its side";
+const NOT_SEEN: &str = "item not seen at the pick region";
+
+const fn blob(x: f64, y: f64, major: f64, minor: f64, height: f64) -> BoxItem {
+    BoxItem {
+        center: [x, y, 0.78 + height],
+        major,
+        minor,
+        height,
+        yaw: 0.0,
+        cells: 150,
+        partial: false,
+    }
+}
+
+/// The thin wall-like blob next to the crate the widened look saw (76 x 8 mm, 114 mm tall), outside the pick region.
+const WALL: BoxItem = blob(0.566, 0.279, 0.076, 0.008, 0.1138);
+/// The jar lying on its side (its standing height is its length: no match on its one allowed face).
+const LYING_JAR: BoxItem = blob(0.5021, 0.116, 0.1623, 0.0786, 0.068);
+/// A jar standing in the pick region that the routine's own matcher did not take.
+const STANDING_JAR: BoxItem = blob(0.47, 0.09, 0.073, 0.069, 0.152);
+
+/// The decision points of one run on the jar routine; each attempt is (reason, items the looks see, the routine's
+/// target). -> per attempt (reflex, report), and the pick hint after each attempt (the last filter set pushed).
+type HintRun = Vec<(String, Option<serde_json::Value>, Option<BoxItem>)>;
+
+fn jar_run(attempts: &[(&str, Vec<BoxItem>, Option<u32>)]) -> Result<HintRun, String> {
+    let d = desc(JAR_DESC)?;
+    let pushed: Arc<Mutex<Vec<FilterSet>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut lib = Generic::new(None, ScriptedHand::none()?);
+    let mut out = Vec::new();
+    for (n, (reason, items, target)) in (1_u32..).zip(attempts) {
+        let mut s = Script::new(d.clone());
+        s.items = Items {
+            items: items.clone(),
+            target: *target,
+        };
+        s.pushed = Arc::clone(&pushed);
+        let mut routine = s.routine();
+        let mut p = point(n, reason);
+        p.obs.stage = Caption::new("observe the item");
+        let (_, reflex, confident, report) =
+            decide_and_run(&mut lib, &mut routine, &p).map_err(|k| format!("{reason}: {k:?}"))?;
+        if !confident {
+            return Err(format!("{reason}: {reflex} not confident"));
+        }
+        let hint = pushed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .last()
+            .and_then(|f| f.pick_item.map(|h| h.item));
+        out.push((reflex, report, hint));
+    }
+    Ok(out)
+}
+
+fn report_is(got: Option<&serde_json::Value>, want: &serde_json::Value) -> Result<(), String> {
+    if got == Some(want) {
+        Ok(())
+    } else {
+        Err(format!("report {got:?}, want {want}"))
+    }
+}
+
+/// The routine explained the failure in its own words (an unknown cause: the item lies in a pose it does not pick
+/// from): settle, then look again with no stand-in, so the thin wall-like blob the widened look sees never becomes the
+/// pick hint and the routine's own look (and its check on a lying item) runs.
+#[test]
+fn an_unknown_failure_plants_no_stand_in() -> Result<(), String> {
+    let seen = vec![WALL, LYING_JAR];
+    let run = jar_run(&[(LYING, seen.clone(), None), (LYING, seen, None)])?;
+    let [(r1, rep1, h1), (r2, rep2, h2)] = run.as_slice() else {
+        return Err(format!("{run:?}"));
+    };
+    if r1 != "generic:perception_miss/unknown:settle" || rep1.is_some() || h1.is_some() {
+        return Err(format!("first: {r1} {rep1:?} {h1:?}"));
+    }
+    if r2 != "generic:perception_miss/unknown:look_again" || h2.is_some() {
+        return Err(format!("second: {r2} {h2:?}"));
+    }
+    report_is(
+        rep2.as_ref(),
+        &serde_json::json!({"strategy": "look_again", "found": false, "items": 2}),
+    )
+}
+
+/// A not-seen failure keeps its stand-in (a jar of the master's size standing in the pick region) as before; a later
+/// failure the routine explains itself clears it, even with that jar still in view.
+#[test]
+fn a_not_seen_failure_keeps_its_stand_in_and_an_unknown_one_clears_it() -> Result<(), String> {
+    let seen = vec![WALL, STANDING_JAR, LYING_JAR];
+    let run = jar_run(&[
+        (NOT_SEEN, seen.clone(), None),
+        (LYING, seen.clone(), None),
+        (LYING, seen, None),
+    ])?;
+    let [(r1, rep1, h1), (r2, _, h2), (r3, rep3, h3)] = run.as_slice() else {
+        return Err(format!("{run:?}"));
+    };
+    if r1 != "generic:perception_miss/not_seen:look_again" || *h1 != Some(STANDING_JAR) {
+        return Err(format!("not seen: {r1} {h1:?}"));
+    }
+    report_is(
+        rep1.as_ref(),
+        &serde_json::json!({"strategy": "look_again", "found": true, "items": 3, "how": "size"}),
+    )?;
+    if r2 != "generic:perception_miss/unknown:settle" || *h2 != Some(STANDING_JAR) {
+        return Err(format!("settle: {r2} {h2:?}"));
+    }
+    if r3 != "generic:perception_miss/unknown:look_again" || h3.is_some() {
+        return Err(format!("unknown: {r3} {h3:?}"));
+    }
+    report_is(
+        rep3.as_ref(),
+        &serde_json::json!({"strategy": "look_again", "found": false, "items": 3}),
+    )
+}
+
+/// The relaxed match after a not-seen failure: a sliver of the master's footprint is not the item (each top-face
+/// extent at least half the master's), and a stand-in's centre lies in the pick region grown by half the master's
+/// largest top-face extent (36 mm here). The routine's own target is taken wherever the widened look found it, after
+/// any failure.
+#[test]
+fn the_relaxed_match_needs_the_footprint_and_the_pick_region() -> Result<(), String> {
+    let thin = blob(0.50, 0.10, 0.076, 0.008, 0.114);
+    let half_face = blob(0.50, 0.10, 0.037, 0.035, 0.150);
+    let just_out = blob(0.48, 0.08 + 0.105 + 0.036 + 0.004, 0.072, 0.068, 0.155);
+    let just_in = blob(0.48, 0.08 + 0.105 + 0.036 - 0.004, 0.072, 0.068, 0.155);
+    for (items, want) in [
+        (vec![thin], None),
+        (vec![WALL], None),
+        (vec![just_out], None),
+        (vec![half_face], Some(half_face)),
+        (vec![just_in], Some(just_in)),
+        (vec![thin, just_out, just_in], Some(just_in)),
+    ] {
+        let run = jar_run(&[(NOT_SEEN, items.clone(), None)])?;
+        let hint = run.first().and_then(|r| r.2);
+        if hint != want {
+            return Err(format!("{items:?}: hint {hint:?}, want {want:?}"));
+        }
+    }
+    let far = blob(0.48, 0.30, 0.072, 0.068, 0.155);
+    for reason in [NOT_SEEN, LYING] {
+        let run = jar_run(&[(reason, vec![WALL, far], Some(1)), (reason, vec![WALL, far], Some(1))])?;
+        let hint = run.last().and_then(|r| r.2);
+        if hint != Some(far) {
+            return Err(format!("{reason}: the routine's own target {hint:?}"));
+        }
     }
     Ok(())
 }

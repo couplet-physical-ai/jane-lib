@@ -185,7 +185,7 @@ class CheckerSettings(unittest.TestCase):
         os.environ.pop("JL_CHECKER_REUSE")
         lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
         self.assertRegex(lib.build, r"\+reuse=exact" + self.GPU + "$")
-        self.assertEqual(lib.build.startswith("generic-rs-2+gpu"), "sms=" in lib.build)
+        self.assertEqual(lib.build.startswith("generic-rs-3+gpu"), "sms=" in lib.build)
 
     def test_unreadable_values_are_counted_never_silent(self) -> None:
         os.environ.update({"JL_CHECKER_DEVICE": "cpu", "JL_CHECKER_THREADS": "many", "JL_CHECKER_REUSE": "delta:x"})

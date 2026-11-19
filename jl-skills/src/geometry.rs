@@ -42,6 +42,9 @@ pub const SIZE_HEIGHT_FRAC: f64 = 0.3;
 pub const SIZE_HEIGHT_MIN: f64 = 0.01;
 /// Relaxed size match: an item's top face may exceed the size's by this much (m).
 pub const SIZE_FACE_SLACK: f64 = 0.03;
+/// Relaxed size match: each top-face extent must be at least this fraction of the size's on the same face (a wall, a
+/// rim or a board seen edge-on is a sliver of the size's footprint, not the item).
+pub const SIZE_FACE_MIN_FRAC: f64 = 0.5;
 
 /// A count as a float (exact up to 2^32).
 #[must_use]
@@ -525,8 +528,30 @@ pub fn round4(x: f64) -> f64 {
     (x * 1e4).round_ties_even() / 1e4
 }
 
-/// How far a perceived box item is from a known size standing on any allowed face, with a relaxed tolerance (m;
-/// infinite = not this item).
+/// Half the largest top-face extent of a known size over its allowed faces (m; 0 without a face).
+///
+/// How far outside a region the centre of an item of that size can lie while its footprint still reaches into it.
+#[must_use]
+pub fn footprint_reach(size: [f64; 3], faces: &[u8]) -> f64 {
+    let mut reach = 0.0_f64;
+    for &hk in faces {
+        let hk = usize::from(hk);
+        if size.get(hk).is_none() {
+            continue;
+        }
+        for (j, &v) in size.iter().enumerate() {
+            if j != hk {
+                reach = reach.max(0.5 * v);
+            }
+        }
+    }
+    reach
+}
+
+/// How far a perceived box item is from a known size standing on any allowed face (m; infinite = not this item).
+///
+/// A relaxed tolerance: its height within [`SIZE_HEIGHT_FRAC`] (or [`SIZE_HEIGHT_MIN`]), each top-face extent at most
+/// [`SIZE_FACE_SLACK`] above and at least [`SIZE_FACE_MIN_FRAC`] of the size's on that face.
 #[must_use]
 pub fn size_distance(item: &BoxItem, size: [f64; 3], faces: &[u8]) -> f64 {
     let mut best = f64::INFINITY;
@@ -547,6 +572,9 @@ pub fn size_distance(item: &BoxItem, size: [f64; 3], faces: &[u8]) -> f64 {
             continue;
         }
         if item.major > r0 + SIZE_FACE_SLACK || item.minor > r1 + SIZE_FACE_SLACK {
+            continue;
+        }
+        if item.major < SIZE_FACE_MIN_FRAC * r0 || item.minor < SIZE_FACE_MIN_FRAC * r1 {
             continue;
         }
         let d = f64::midpoint((item.major - r0).abs(), (item.minor - r1).abs()) + (item.height - hgt).abs();

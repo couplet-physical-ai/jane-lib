@@ -398,12 +398,50 @@ const fn max_half(r: &Region) -> f64 {
     r.half[0].max(r.half[1])
 }
 
+/// Whether a look may plant a stand-in for the item: only after a not-seen or partly-seen failure.
+///
+/// A stand-in is an item matched to the item master's size, not the routine's own target. After any other failure the
+/// routine explained what it saw in its own words (a known cause, or one the taxonomy cannot type, such as an item in
+/// a pose it does not pick from); a stand-in would answer for the routine's own look and skip its checks on a missing
+/// target, so the routine looks again itself.
+#[must_use]
+pub const fn stand_in_allowed(f: &Failure) -> bool {
+    match f.cause {
+        Cause::NotSeen | Cause::PartlySeen => true,
+        Cause::NoPath
+        | Cause::NoStraightLine
+        | Cause::NoIk
+        | Cause::StartInCollision
+        | Cause::Capacity
+        | Cause::Stopped
+        | Cause::Missed
+        | Cause::Slipped
+        | Cause::OffAim
+        | Cause::FixtureBlocked
+        | Cause::Occupied(_)
+        | Cause::NotVerified
+        | Cause::RoutineError
+        | Cause::Unknown => false,
+    }
+}
+
+/// The stand-in: the item closest to the item master's size near the pick region (None without a master or a region).
+///
+/// Only items whose top-face centre lies in the routine's own (unwidened) pick region grown by
+/// [`g::footprint_reach`] are candidates: an item of the master's size centred there still reaches into the region.
 fn relaxed(s: &Shared, items: &[BoxItem]) -> Option<BoxItem> {
     let Some(ObjectModel::Box { size, faces, .. }) = object(s) else {
         return None;
     };
+    let pick = region(s, &PICK)?;
+    let reach = g::footprint_reach(*size, faces);
     let mut best = (f64::INFINITY, None);
     for it in items {
+        let inside = (it.center[0] - pick.center[0]).abs() <= pick.half[0] + reach
+            && (it.center[1] - pick.center[1]).abs() <= pick.half[1] + reach;
+        if !inside {
+            continue;
+        }
         let d = g::size_distance(it, *size, faces);
         if d < best.0 {
             best = (d, Some(*it));
@@ -436,28 +474,44 @@ fn points<R: Routine>(
     Ok(r.ask(req)?.points.0)
 }
 
-/// The target of a look: the routine's own, else the item closest to the item master's size.
-fn target_of(s: &Shared, items: &Items) -> (Option<BoxItem>, bool) {
+/// The target of a look: the routine's own, else a stand-in ([`relaxed`]) after a failure that allows one.
+///
+/// -> (target, the routine's own, a stand-in was looked for: [`stand_in_allowed`]).
+fn target_of(s: &Shared, items: &Items, f: &Failure) -> (Option<BoxItem>, bool, bool) {
     let t = items.target_item();
-    (t.or_else(|| relaxed(s, &items.items)), t.is_some())
+    let allowed = stand_in_allowed(f);
+    let stand_in = || if allowed { relaxed(s, &items.items) } else { None };
+    (t.or_else(stand_in), t.is_some(), allowed)
 }
 
 // ------------------------------------------------------------------------------------------------ looking
 
-fn look_again<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts, task: Option<&dyn TaskModule>) -> Res {
+/// Looks again: box routines with the pole camera, sphere routines by a sphere search.
+///
+/// Box routines: the pole camera over the pick region widened by [`SEARCH_EXTRA`]; the routine's own target there, or
+/// a stand-in when the failure allows one, becomes the pick hint. With neither, any earlier hint is cleared and the
+/// routine looks again on its own terms (`how` absent from the report when no stand-in was looked for).
+fn look_again<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure, x: &Facts, task: Option<&dyn TaskModule>) -> Res {
     match x.family {
         Family::Box => {
             let items = r.ask(Look {
                 key: PICK,
                 widen: SEARCH_EXTRA.get(),
             })?;
-            let (it, routine) = target_of(s, &items);
+            let (it, routine, allowed) = target_of(s, &items, f);
             set_hint(s, it);
             push_filters(r, s)?;
+            let how = if routine {
+                Some(How::Routine)
+            } else if allowed {
+                Some(How::Size)
+            } else {
+                None
+            };
             done(Detail::Look {
                 found: it.is_some(),
                 items: Some(items.items.len()),
-                how: Some(if routine { How::Routine } else { How::Size }),
+                how,
             })
         }
         Family::Sphere | Family::Other => sphere_search(r, s, task),
@@ -597,7 +651,7 @@ fn sphere_search<R: Routine>(r: &mut R, s: &mut Shared, task: Option<&dyn TaskMo
     })
 }
 
-fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
+fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, f: &Failure, x: &Facts) -> Res {
     match x.family {
         Family::Box => {
             let near = s.filters.pick_item.map(|h| [h.item.center[0], h.item.center[1]]);
@@ -620,7 +674,7 @@ fn wrist_look<R: Routine>(r: &mut R, s: &mut Shared, x: &Facts) -> Res {
             } else {
                 (first, How::Wrist)
             };
-            let (it, _) = target_of(s, &items);
+            let (it, _, _) = target_of(s, &items, f);
             set_hint(s, it);
             push_filters(r, s)?;
             done(Detail::Look {
@@ -916,8 +970,8 @@ fn run_strategy<R: Routine>(
     task: Option<&dyn TaskModule>,
 ) -> Option<Res> {
     Some(match strategy {
-        Strategy::LookAgain => look_again(r, s, x, task),
-        Strategy::WristLook => wrist_look(r, s, x),
+        Strategy::LookAgain => look_again(r, s, f, x, task),
+        Strategy::WristLook => wrist_look(r, s, f, x),
         Strategy::CheckPlace => check_place(r, s, x),
         Strategy::YawWindow => yaw_window(r, s),
         Strategy::OtherArm => other_arm(r, s, x),

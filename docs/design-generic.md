@@ -122,7 +122,7 @@ should end quickly instead of spending the attempt budget.
 
 | strategy | supervisor action | what it changes for the next attempt | families |
 |---|---|---|---|
-| `LookAgain{widen}` | REPLAN_TO_OBSERVED | settle, look with the pole camera over the region widened by `widen`, find the object by shape (free-radius sphere fit, or box blobs matched to the item master with a relaxed tolerance), widen the routine's region to cover it, give the routine a target hint; adopt a measured sphere radius when it differs | sphere, box |
+| `LookAgain{widen}` | REPLAN_TO_OBSERVED | settle, look with the pole camera over the region widened by `widen`, find the object by shape (free-radius sphere fit; box: the routine's own target, else a blob matched to the item master with a relaxed tolerance, the stand-in, only after a not-seen or partly-seen failure), widen the routine's region to cover it, give the routine a target hint; with no target and no stand-in allowed, clear any hint (the routine looks again on its own terms); adopt a measured sphere radius when it differs | sphere, box |
 | `WristLook` | REPLAN_TO_OBSERVED | the routine's own wrist-camera look over the region, then behind tall items; the item found becomes the target hint | box (sphere: `look_with_wrist`) |
 | `OtherArm` | RETRY_STAGE | the failed arm is tried second | both |
 | `YawWindow{half}` | RETRY_STAGE | grasp candidates within ±`half` of the yaw at which the approach failed are dropped for that arm | both |
@@ -213,6 +213,16 @@ build counts all of it itself.
 - **Box items:** a height map of the region above the support, cells split at height steps, connected components,
   the top face's minimum-area box (yaw by 2° steps), matched to the item master on any allowed face with a relaxed
   tolerance (a partial top face is allowed when it is the only candidate at the item's height).
+- **Stand-ins (box, the relaxed match).** A look plants a blob matched to the item master's size in place of the
+  routine's own target only after a not-seen or partly-seen failure (`recover::stand_in_allowed`). After any other
+  failure, an `Unknown` one included, the routine explained what it saw in its own words (e.g. the item lies in a pose
+  it does not pick from), and a stand-in would answer for its own look and skip its checks on a missing target: the
+  hint is cleared and the routine looks again itself. The relaxed match (`geometry::size_distance`) bounds each
+  top-face extent from both sides: at most 3 cm above and at least half (`SIZE_FACE_MIN_FRAC`) of the master's on the
+  same face (a wall or rim seen edge-on is a sliver, not the item), height within 30 %. Only blobs whose centre lies
+  in the routine's own pick region grown by half the master's largest top-face extent (`geometry::footprint_reach`: an
+  item of the master's size centred there still reaches into the region) are candidates; a blob farther out is left to
+  the routine's own matcher, which the widened look still asks.
 - **Free-spot search:** an occupancy grid of the place region (cells more than 8 mm above or below the support, and
   cells no camera point fell in), and the free cells farther than the item's footprint radius plus a margin from every
   occupied cell and from the region's border (only the cells within the footprint's reach are checked), ordered by
@@ -228,7 +238,7 @@ build counts all of it itself.
 - Rust runs it from safetensors directly (jl-skills `checker`, on the GPU through jl-gpu when one is usable); Python
   runs it in torch, in full fp32 (TF32 off for the forward pass only, `checker.fp32_forward`). Both choose the device the same way (`JL_CHECKER_DEVICE`: `auto` = the GPU when usable, else the
   CPU; `cpu`; `gpu`), so on one machine the two builds differ in language only, and both record it in their version
-  (`generic-rs-2+gpu+threads=2+reuse=exact`, `generic-py-2+gpu`). A parity test runs both on the same frames.
+  (`generic-rs-3+gpu+threads=2+reuse=exact`, `generic-py-3+gpu`). A parity test runs both on the same frames.
 - A checker that cannot answer (a malformed frame, a model error, a value that is not finite) gives no answer, never a
   clear one, and the error is counted.
 - **Scene-relative gate.** A head trained on one bench can read a new bench's background as "hand". The checker
