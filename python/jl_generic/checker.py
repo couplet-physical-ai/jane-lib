@@ -4,7 +4,9 @@ Network: the frozen ImageNet ResNet-18 (512 features, `models/resnet18.safetenso
 (`models/hand.json`: coef, intercept, band, side). Input: RGB, bilinear resize to short side `side`, ImageNet
 normalisation, no crop. The device is chosen as the Rust build chooses it (`JL_CHECKER_DEVICE`: `auto`, the default,
 is the GPU when one is usable, else the CPU; `cpu`; `gpu`, or fail to load), so both builds run the backbone on the same
-device; the device is recorded in the library's version.
+device; the device is recorded in the library's version. The forward pass runs in full fp32 (`fp32_forward`): TF32
+is off for the convolutions and matrix products while it runs, as the Rust build computes, and the caller's flags are
+restored after it.
 
 The gate keeps the running minimum `b` of the raw probability over the last WINDOW ticks it learned from (capped at
 B_MAX, once MIN_TICKS ticks are in), and answers `(p - b) / (1 - b)`: a constant bias of an unfamiliar bench is
@@ -19,6 +21,7 @@ import math
 import os
 import struct
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +56,47 @@ def resolve_device(choice: str | None = None) -> str:
     if choice == "gpu":
         raise CheckerError("checker", "JL_CHECKER_DEVICE=gpu and no usable GPU")
     return "cpu"
+
+
+# The flags that let fp32 convolutions and matrix products run in TF32 (or another reduced precision), as
+# (path under torch.backends, the value that means full fp32). torch >= 2.9 names them `fp32_precision` per backend
+# and operator; older torch has the `allow_tf32` booleans. Only the ones this torch has are touched.
+_PRECISION_FLAGS = (("cudnn.conv", "fp32_precision", "ieee"), ("cuda.matmul", "fp32_precision", "ieee"),
+                    ("mkldnn.conv", "fp32_precision", "ieee"), ("mkldnn.matmul", "fp32_precision", "ieee"))
+_LEGACY_FLAGS = (("cudnn", "allow_tf32", False), ("cuda.matmul", "allow_tf32", False))
+
+
+def _flag_owners(backends, flags):
+    """(object, attribute, full-fp32 value) for each flag of `flags` this torch has."""
+    out = []
+    for path, attr, value in flags:
+        obj = backends
+        for part in path.split("."):
+            obj = getattr(obj, part, None)
+            if obj is None:
+                break
+        if obj is not None and hasattr(obj, attr):
+            out.append((obj, attr, value))
+    return out
+
+
+@contextmanager
+def fp32_forward(backends=None):
+    """Full fp32 for the code inside: TF32 off for cuDNN convolutions and CUDA / oneDNN matrix products, the flags
+    as they were restored on the way out (also after an error). Nothing else is changed: other models in the process
+    keep their own settings outside the call. `backends`: torch.backends (a stand-in in tests)."""
+    if backends is None:
+        import torch
+        backends = torch.backends
+    owners = _flag_owners(backends, _PRECISION_FLAGS) or _flag_owners(backends, _LEGACY_FLAGS)
+    saved = [(o, a, getattr(o, a)) for o, a, _ in owners]
+    try:
+        for o, a, v in owners:
+            setattr(o, a, v)
+        yield
+    finally:
+        for o, a, v in reversed(saved):
+            setattr(o, a, v)
 
 
 class Gate:
@@ -130,8 +174,9 @@ class HandChecker:
         import torch
 
         try:
-            with torch.no_grad():
-                f = self.net(self.prep(rgb).to(self.dev))[0].float().cpu().numpy()
+            x = self.prep(rgb).to(self.dev)
+            with torch.no_grad(), fp32_forward():
+                f = self.net(x)[0].float().cpu().numpy()
             z = float(f @ self.coef + self.b)
         except Exception as e:  # noqa: BLE001 - a malformed frame, a model error
             raise CheckerError("checker", repr(e)[:300]) from e
