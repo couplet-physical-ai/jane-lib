@@ -1186,7 +1186,13 @@ mod tests {
     #[test]
     fn the_wire_is_flat() {
         assert_eq!(wire(Describe), r#"{"op":"describe"}"#);
-        assert_eq!(wire(ArmPose { arm: Arm::Left }), r#"{"op":"arm_pose","arm":"Left"}"#);
+        assert_eq!(wire(ArmPose { arm: Arm::Left }), r#"{"op":"arm_pose","arm":"left"}"#);
+        for a in Arm::BOTH {
+            let text = serde_json::to_string(&a).unwrap_or_default();
+            assert_eq!(text, format!("\"{}\"", a.as_str()));
+            assert_eq!(serde_json::from_str::<Arm>(&text).ok(), Some(a));
+        }
+        assert!(serde_json::from_str::<Arm>(r#""Left""#).is_err());
         assert_eq!(
             wire(Look {
                 key: RegionKey::PICK,

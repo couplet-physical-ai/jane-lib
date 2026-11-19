@@ -221,9 +221,9 @@ def test_bridge_keeps_fixed_positions_per_step_and_gates_filters_by_step():
     bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "skip_positions": [0, 1]}})
     assert st.cur["place"]["spots"] == [[3, 3]]
     st.cur = st.steps[1]   # a step with no positions of its own is never given any
-    bridge.call(sup, {"op": "set_filters", "filters": {"step": 1, "skip_positions": [0], "arm_first": "Left"}})
+    bridge.call(sup, {"op": "set_filters", "filters": {"step": 1, "skip_positions": [0], "arm_first": "left"}})
     assert "place" not in st.cur
-    assert bridge._flt(st)["arm_first"] == "Left"
+    assert bridge._flt(st)["arm_first"] == "left"
     st.cur = st.steps[2]   # a set made for step 1 does not apply at step 2
     assert bridge._flt(st) == {}
     assert st.choose_arm(None) == ("right", ("pose", 0.0))
@@ -240,7 +240,7 @@ def test_bridge_refuses_more_skipped_positions_than_the_wire_bound():
 def test_bridge_arm_first_uses_the_routines_own_choice_and_restores_it():
     sup = _BoxSup()
     st = sup.stask
-    bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "arm_first": "Left"}})
+    bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "arm_first": "left"}})
     own = st.plan_grasp
     assert st.choose_arm(None) == ("left", ("pose", 0.0))
     assert st.plan_grasp is own
@@ -249,7 +249,7 @@ def test_bridge_arm_first_uses_the_routines_own_choice_and_restores_it():
 def test_bridge_wrappers_never_raise_into_the_routine():
     sup = _BoxSup()
     st = sup.stask
-    bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "yaw_windows": [{"arm": "Left", "center": "x",
+    bridge.call(sup, {"op": "set_filters", "filters": {"step": 0, "yaw_windows": [{"arm": "left", "center": "x",
                                                                                    "half_width": 1.0}],
                                                        "pick_item": {"item": {"center": "bad"}, "step": 0}}})
     st._jl_side = "left"

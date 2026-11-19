@@ -31,8 +31,10 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// One of the robot's two arms.
+/// One of the robot's two arms. One spelling everywhere: the routine's name ([`Arm::as_str`]) is also the wire's
+/// (`"left"`, `"right"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Arm {
     /// The left arm.
     Left,

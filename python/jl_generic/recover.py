@@ -75,8 +75,8 @@ def ask(call, req: dict) -> dict:
 
 
 def arm_name(a: str | None) -> str | None:
-    """The wire name of an arm."""
-    return None if a is None else a.capitalize()
+    """The wire name of an arm: the routine's own (`left`, `right`), as the Rust build's `Arm` spells it."""
+    return None if a is None else a.lower()
 
 
 class Ctx:

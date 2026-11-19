@@ -117,7 +117,7 @@ class Script:
         if op == "describe":
             return {"kind": "description", **copy.deepcopy(self.desc)}
         if op == "last_attempt":
-            return {"kind": "attempt", "arm": "Left", "approached": True}
+            return {"kind": "attempt", "arm": "left", "approached": True}
         if op == "arm_pose":
             return {"kind": "pose", "position": [0.4, 0.1, 0.2], "yaw": 1.0}
         if op == "points":

@@ -197,7 +197,7 @@ def last_attempt(sup, st, a) -> dict:
             arm = side
         if e.get("event") in ("plan", "plan_failed") and "pre-grasp" in str(e.get("label") or ""):
             approached = True
-    return {"kind": "attempt", "arm": None if arm is None else arm.capitalize(), "approached": approached}
+    return {"kind": "attempt", "arm": arm, "approached": approached}
 
 
 def arm_pose(sup, st, a) -> dict:
