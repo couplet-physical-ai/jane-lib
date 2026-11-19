@@ -595,6 +595,7 @@ version = "0.1.0"
 dependencies = [
  "jl-core",
  "jl-skills",
+ "jl-task-p4a",
  "nalgebra",
  "regex",
  "serde",

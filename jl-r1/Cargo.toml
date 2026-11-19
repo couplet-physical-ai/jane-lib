@@ -17,6 +17,7 @@ jl-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 jl-skills = { workspace = true }
+jl-task-p4a = { workspace = true }
 regex = { workspace = true }
 nalgebra = { workspace = true }
 

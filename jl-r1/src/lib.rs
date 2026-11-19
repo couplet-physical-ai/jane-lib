@@ -37,8 +37,9 @@ use regex::Regex;
 use cluster::{Cluster, cluster};
 use reflex::{ApproachFacts, State};
 
-/// The procedure this library decides for.
-pub const TASK: &str = "P4a";
+/// The procedure this library decides for: the P4a task module's id (jl-tasks spells every procedure id, so this
+/// library's gate follows the task modules, as the generic library's does).
+pub use jl_task_p4a::TASK;
 /// Centring offset at or below which the check goes on (mm).
 pub const ACCEPT_GO_MM: f64 = 4.0;
 /// Centring offset at or above which the check stops (mm).
