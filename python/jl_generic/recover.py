@@ -12,7 +12,7 @@ import math
 import numpy as np
 
 from . import geometry as G
-from .failures import Failure, Occupancy, Stage
+from .failures import Cause, Failure, Occupancy, Stage
 from .ladder import Family, Facts, Memory, Plan, Strategy
 
 PICK, PLACE, TOP_CAMERA = "pick", "place", "top"
@@ -109,21 +109,49 @@ def _target(r: dict):
     return items[t] if isinstance(t, int) and 0 <= t < len(items) else None
 
 
+STAND_IN_CAUSES = (Cause.NOT_SEEN, Cause.PARTLY_SEEN)
+
+
+def stand_in_allowed(f: Failure) -> bool:
+    """Whether a look may plant a stand-in for the item (an item matched to the item master's size, not the routine's
+    own target): only when the routine said it did not see the item, or saw it only in part. After any other failure
+    the routine explained what it saw in its own words (a known cause, or one the taxonomy cannot type, such as an item
+    in a pose it does not pick from); a stand-in would answer for the routine's own look and skip its checks on a
+    missing target, so the routine looks again itself."""
+    return f.cause in STAND_IN_CAUSES
+
+
 def _relaxed(ctx: Ctx, items: list) -> dict | None:
+    """The item closest to the item master's size among those whose top-face centre lies in the routine's own
+    (unwidened) pick region grown by G.footprint_reach (an item of the master's size centred there still reaches into
+    the region); None without a box master or a pick region."""
     obj = ctx.desc.get("object") or {}
     if obj.get("kind") != "box":
         return None
+    pick = ctx.region(PICK)
+    if pick is None:
+        return None
+    faces = obj.get("faces") or (0, 1, 2)
+    reach = G.footprint_reach(obj["size"], faces)
     best, k_best = math.inf, -1
     for k, i in enumerate(items):
-        d = G.size_distance(i, obj["size"], obj.get("faces") or (0, 1, 2))
+        if (abs(i["center"][0] - pick["center"][0]) > pick["half"][0] + reach
+                or abs(i["center"][1] - pick["center"][1]) > pick["half"][1] + reach):
+            continue
+        d = G.size_distance(i, obj["size"], faces)
         if d < best:
             best, k_best = d, k
     return items[k_best] if math.isfinite(best) else None
 
 
-def _target_of(ctx: Ctx, r: dict):
+def _target_of(ctx: Ctx, r: dict, f: Failure):
+    """The target of a look: the routine's own; else, after a failure that allows one (stand_in_allowed), the item
+    closest to the item master's size (_relaxed). -> (target, the routine's own, a stand-in was looked for)."""
     t = _target(r)
-    return (t if t is not None else _relaxed(ctx, list(r.get("items") or []))), t is not None
+    allowed = stand_in_allowed(f)
+    if t is None and allowed:
+        return _relaxed(ctx, list(r.get("items") or [])), False, True
+    return t, t is not None, allowed
 
 
 def _hint(ctx: Ctx, item: dict | None) -> None:
@@ -138,13 +166,19 @@ def _points(ctx: Ctx, key: str, widen: float, below: float, above: float, n: int
 
 # ------------------------------------------------------------------------------------------------ looking
 def look_again(ctx: Ctx, f: Failure, x: Facts) -> dict:
-    """The pole camera over the pick region widened by SEARCH_EXTRA: find the item by shape, tell the routine where."""
+    """The pole camera over the pick region widened by SEARCH_EXTRA: find the item by shape, tell the routine where.
+    Box routines: the routine's own target there, or a stand-in when the failure allows one, becomes the pick hint;
+    with neither, any earlier hint is cleared and the routine looks again on its own terms (no `how` in the report when
+    no stand-in was looked for)."""
     if x.family is Family.BOX:
         r = ctx.ask({"op": "look", "key": PICK, "widen": SEARCH_EXTRA})
-        it, routine = _target_of(ctx, r)
+        it, routine, allowed = _target_of(ctx, r, f)
         _hint(ctx, it)
         ctx.push_filters()
-        return {"found": it is not None, "items": len(r.get("items") or []), "how": "routine" if routine else "size"}
+        out = {"found": it is not None, "items": len(r.get("items") or [])}
+        if routine or allowed:
+            out["how"] = "routine" if routine else "size"
+        return out
     return sphere_search(ctx)
 
 
@@ -206,7 +240,7 @@ def wrist_look(ctx: Ctx, f: Failure, x: Facts) -> dict:
         if _target(r) is None:
             r = ctx.ask({"op": "look_behind", "key": PICK, "widen": WRIST_WIDEN})
             how = "behind"
-        it, _ = _target_of(ctx, r)
+        it, _, _ = _target_of(ctx, r, f)
         _hint(ctx, it)
         ctx.push_filters()
         return {"found": it is not None, "how": how}

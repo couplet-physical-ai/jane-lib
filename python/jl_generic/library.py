@@ -36,7 +36,7 @@ class HandReading(NamedTuple):
     hand: float
     sure: bool
 
-VERSION = "generic-py-2"
+VERSION = "generic-py-3"
 ERROR_KINDS = ("checker", "non_finite", "panic", "bridge", "wire", "unexpected_reply", "input")
 
 

@@ -72,7 +72,7 @@ A library package is `{library/rK.py, library/jane_lib.abi3.so, models/*}`; the 
   - `r1-rs`: the faithful port of round 1, `jl-r1`, packaged by `jl-r1/package/assemble.py`;
   - `generic-rs-N`: the generic library, `jl-skills`, revision N, with the checker's device, thread count and
     reuse policy appended, and on a GPU its multiprocessors, compute capability and driver, e.g.
-    `generic-rs-2+gpu+threads=2+reuse=exact+sms=58+cc=12.0+driver=12.8` (`generic-rs-2+cpu+threads=2+reuse=exact`).
+    `generic-rs-3+gpu+threads=2+reuse=exact+sms=58+cc=12.0+driver=12.8` (`generic-rs-3+cpu+threads=2+reuse=exact`).
 - The **hybrid** package (`hybrid-rs`, loader `python/package/hybrid_rs.py`, assembled by `python/assemble.py`)
   carries both: `make(sup)` asks the round-1 port's own procedure gate (`jane_lib.r1_decides(sup.task)`, i.e.
   `jl_r1::decides_for`) once per shift and returns the round-1 port (`build` `r1-rs`) for its procedure and the

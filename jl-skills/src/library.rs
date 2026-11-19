@@ -28,8 +28,8 @@ use crate::recover::{Shared, TOP_CAMERA, lock, recovery, recovery_strategy};
 use crate::tasks::TaskModule;
 
 /// The library's version string (the checker's device and settings are appended:
-/// `generic-rs-2+gpu+threads=2+reuse=exact`).
-pub const VERSION: &str = "generic-rs-2";
+/// `generic-rs-3+gpu+threads=2+reuse=exact`).
+pub const VERSION: &str = "generic-rs-3";
 /// An attempt shorter than this made no motion.
 pub const INSTANT: Seconds = Seconds::new(0.5);
 /// A gated hand probability at or above this counts as a hand seen.

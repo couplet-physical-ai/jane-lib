@@ -114,7 +114,7 @@ def test_a_failing_checker_gives_no_answer_and_is_counted():
     assert got[0] is None and got[1] is None and is_hand(got[2]) and none == [None]
     assert lib.take_errors() == {"non_finite": 1, "checker": 1}
     assert lib.take_errors() == {}
-    assert lib.version == "generic-py-2+cpu"
+    assert lib.version == "generic-py-3+cpu"
 
 
 def test_an_unreadable_device_setting_is_counted(monkeypatch):

@@ -76,7 +76,7 @@ pub struct PyLibrary {
     logged: Mutex<Vec<ErrorKind>>,
     /// The loader's name (`r1`, `r2`, ...) when the loader gave it, else [`Self::build`].
     version: String,
-    /// The build that answers (`r1-rs`, `generic-rs-2+gpu+threads=2+reuse=exact`, ...).
+    /// The build that answers (`r1-rs`, `generic-rs-3+gpu+threads=2+reuse=exact`, ...).
     build: String,
     /// Its hand checker, for `checker_stats()`.
     checker: CheckerSource,
@@ -272,7 +272,7 @@ impl PyLibrary {
     }
 
     /// The build that answers: `r1-rs` (the round-1 port) or `generic-rs-N` with the checker's device and settings
-    /// (`generic-rs-2+gpu+threads=2+reuse=exact`); `jane_lib.build_info()` gives the commit and toolchain.
+    /// (`generic-rs-3+gpu+threads=2+reuse=exact`); `jane_lib.build_info()` gives the commit and toolchain.
     #[getter]
     fn build(&self) -> &str {
         &self.build
