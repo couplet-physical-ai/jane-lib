@@ -59,6 +59,25 @@ impl HandModel for checker::HandChecker {
     }
 }
 
+/// One checker shared with whoever reports on it (the shim's `Library.checker_stats()`).
+impl HandModel for Arc<checker::HandChecker> {
+    fn p_hand(&mut self, frame: &jl_core::Frame<'_>) -> Result<jl_core::Prob, checker::CheckerError> {
+        checker::HandChecker::p_hand(self, frame)
+    }
+
+    fn band(&self) -> jl_core::Band {
+        checker::HandChecker::band(self)
+    }
+
+    fn device(&self) -> &'static str {
+        HandModel::device(&**self)
+    }
+
+    fn settings(&self) -> Option<String> {
+        HandModel::settings(&**self)
+    }
+}
+
 /// The hand checker of a package's `models/` directory (`resnet18.safetensors` and `hand.json`).
 ///
 /// # Errors
@@ -77,8 +96,19 @@ pub fn make_generic_with<R: Routine + 'static>(
     models: &Path,
     modules: Vec<Arc<dyn TaskModule>>,
 ) -> Result<Box<dyn Library<R> + Send>, LibraryError> {
+    Ok(make_generic_on(cfg, Arc::new(hand_model(models)?), modules))
+}
+
+/// The generic library for one procedure run on a loaded hand checker (shared with the caller, who may report on it:
+/// [`checker::HandChecker::stats`]), with the task modules a build links.
+#[must_use]
+pub fn make_generic_on<R: Routine + 'static>(
+    cfg: &serde_json::Map<String, serde_json::Value>,
+    checker: Arc<checker::HandChecker>,
+    modules: Vec<Arc<dyn TaskModule>>,
+) -> Box<dyn Library<R> + Send> {
     let task = task_of(cfg).and_then(|t| modules.into_iter().find(|m| m.task().as_str() == t));
-    Ok(Box::new(Generic::new(task, hand_model(models)?)))
+    Box::new(Generic::new(task, checker))
 }
 
 /// The generic library for one procedure run, with no task module.

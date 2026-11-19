@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use jl_core::{
     AcceptQuery, CheckId, Decision, DecisionPoint, ErrorKind, GiveUpDecision, Library, LibraryError, Observation,
@@ -33,6 +33,19 @@ pub use routine::{Link, PyRoutine};
 
 type BoxedLibrary = Box<dyn Library<PyRoutine> + Send>;
 type Factory = Box<dyn Fn() -> Result<BoxedLibrary, LibraryError> + Send + Sync>;
+
+/// The generic library's current hand checker (the factory puts each new one here).
+type CheckerSlot = Arc<Mutex<Option<Arc<jl_skills::checker::HandChecker>>>>;
+
+/// Where a library's hand checker can be read from for `Library.checker_stats()`.
+enum CheckerSource {
+    /// No checker (the empty library).
+    None,
+    /// The round-1 port's checker, shared by every r1 library of one models directory in the process.
+    R1(PathBuf),
+    /// The generic library's own checker (a fresh one after a panic made the library start over).
+    Generic(CheckerSlot),
+}
 
 /// The library object the supervisor holds (`crystal.Library`'s interface).
 ///
@@ -65,6 +78,8 @@ pub struct PyLibrary {
     version: String,
     /// The build that answers (`r1-rs`, `generic-rs-2+gpu+threads=2+reuse=exact`, ...).
     build: String,
+    /// Its hand checker, for `checker_stats()`.
+    checker: CheckerSource,
 }
 
 impl std::fmt::Debug for PyLibrary {
@@ -146,7 +161,13 @@ fn log(py: Python<'_>, level: &str, msg: &str) {
 }
 
 impl PyLibrary {
-    fn new(factory: Factory, sup: Py<PyAny>, bridge: Option<Py<PyAny>>, loader: Option<String>) -> PyResult<Self> {
+    fn new(
+        factory: Factory,
+        sup: Py<PyAny>,
+        bridge: Option<Py<PyAny>>,
+        loader: Option<String>,
+        checker: CheckerSource,
+    ) -> PyResult<Self> {
         let inner = factory().map_err(|e| lib_err(&e))?;
         let build = inner.version().to_owned();
         let version = loader.filter(|l| !l.is_empty()).unwrap_or_else(|| build.clone());
@@ -159,6 +180,7 @@ impl PyLibrary {
             logged: Mutex::new(Vec::new()),
             version,
             build,
+            checker,
         })
     }
 
@@ -266,6 +288,30 @@ impl PyLibrary {
     #[getter]
     fn sup(&self, py: Python<'_>) -> Py<PyAny> {
         self.sup.clone_ref(py)
+    }
+
+    /// How this library's hand checker answered so far (`jane_lib.checker_stats`'s keys, plus `device`: where it runs
+    /// and, on the CPU, why), or None for a library with no checker. The round-1 port's checker is shared by every r1
+    /// library of its models directory in the process (and loads here if no question loaded it yet); the generic
+    /// library has its own, which starts over when a panic made the library start over.
+    fn checker_stats<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let (stats, device) = match &self.checker {
+            CheckerSource::None => return Ok(None),
+            CheckerSource::R1(models) => (
+                jl_r1::checker_stats(models).map_err(|e| lib_err(&e))?,
+                jl_r1::checker_device(models).map_err(|e| lib_err(&e))?,
+            ),
+            CheckerSource::Generic(slot) => {
+                let c = slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                match c {
+                    Some(c) => (c.stats(), c.device()),
+                    None => return Ok(None),
+                }
+            }
+        };
+        let d = stats_dict(py, &stats)?;
+        d.set_item("device", device)?;
+        Ok(Some(d))
     }
 
     /// The failures since the last call, counted by kind (`{kind: n}`, kinds with no failure left out), then reset:
@@ -603,24 +649,26 @@ fn make(
     loader: Option<String>,
 ) -> PyResult<PyLibrary> {
     let cfg = ccfg(sup.bind(py));
-    let (factory, checks): (Factory, bool) = match library {
+    let (factory, checker): (Factory, CheckerSource) = match library {
         "null" => (
             Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
-            false,
+            CheckerSource::None,
         ),
         "r1" => {
             let models = models.ok_or_else(|| PyValueError::new_err("the r1 library needs its models directory"))?;
             log_checker_device(py, &models);
+            let source = CheckerSource::R1(models.clone());
             (
                 Box::new(move || -> Result<BoxedLibrary, LibraryError> {
                     Ok(Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models)?))
                 }),
-                true,
+                source,
             )
         }
         other => return Err(PyValueError::new_err(format!("unknown library {other:?}"))),
     };
-    let lib = PyLibrary::new(factory, sup, None, loader)?;
+    let checks = !matches!(checker, CheckerSource::None);
+    let lib = PyLibrary::new(factory, sup, None, loader, checker)?;
     if checks {
         count_env_problems(py, &lib);
     }
@@ -645,9 +693,18 @@ fn make_generic(
     if let Ok(task) = sup.bind(py).getattr("task").and_then(|t| t.extract::<String>()) {
         cfg.insert("task".to_owned(), serde_json::Value::String(task));
     }
-    let factory: Factory =
-        Box::new(move || jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, jl_tasks::modules()));
-    let lib = PyLibrary::new(factory, sup, Some(bridge), loader)?;
+    let slot: CheckerSlot = Arc::new(Mutex::new(None));
+    let current = Arc::clone(&slot);
+    let factory: Factory = Box::new(move || {
+        let checker = Arc::new(jl_skills::hand_model(&models_dir)?);
+        *current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&checker));
+        Ok(jl_skills::make_generic_on::<PyRoutine>(
+            &cfg,
+            checker,
+            jl_tasks::modules(),
+        ))
+    });
+    let lib = PyLibrary::new(factory, sup, Some(bridge), loader, CheckerSource::Generic(slot))?;
     count_env_problems(py, &lib);
     Ok(lib)
 }

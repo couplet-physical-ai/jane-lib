@@ -197,5 +197,34 @@ class CheckerSettings(unittest.TestCase):
         self.assertEqual(jane_lib.make_generic(Sup(), Bridge, MODELS).take_errors(), {"input": 3})
 
 
+class LibraryCheckerStats(unittest.TestCase):
+    """Library.checker_stats(): the checker behind each build, read from Python (C2 compares the two compiled builds)."""
+
+    KEYS = {"calls", "frame_hits", "input_hits", "delta_hits", "forwards", "gpu_forwards", "gpu_failures", "gpu_bytes",
+            "device"}
+
+    def test_generic_reports_its_own_checker(self) -> None:
+        lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
+        s0 = lib.checker_stats()
+        self.assertLessEqual(self.KEYS, set(s0))
+        self.assertEqual((s0["calls"], s0["forwards"]), (0, 0))
+        f = frame(v=50)
+        for _ in range(3):
+            lib.monitor({"top": f}, {}, "")
+        s = lib.checker_stats()
+        self.assertEqual((s["calls"], s["forwards"], s["frame_hits"]), (3, 1, 2))
+        self.assertTrue(s["device"].startswith(("cpu", "gpu")))
+        other = jane_lib.make_generic(Sup(), Bridge, MODELS)   # another library: its own checker
+        self.assertEqual(other.checker_stats()["calls"], 0)
+
+    def test_r1_reports_the_shared_checker_and_null_has_none(self) -> None:
+        lib = jane_lib.make(Sup(), "r1", MODELS)
+        lib.monitor({"top": frame(v=60)}, {}, "")
+        s = lib.checker_stats()
+        self.assertLessEqual(self.KEYS, set(s))
+        self.assertEqual(s["calls"], jane_lib.checker_stats(MODELS)["calls"])
+        self.assertIsNone(jane_lib.make(Sup(), "null", None).checker_stats())
+
+
 if __name__ == "__main__":
     unittest.main()
