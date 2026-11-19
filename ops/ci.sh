@@ -31,6 +31,7 @@ case "${1:-}" in
     step zig;        python3 -m pip install --quiet --break-system-packages ziglang==0.17.0
     step build;      bash ops/build-ext.sh dist/x86_64
     so=dist/x86_64/jane_lib.abi3.so
+    step digest;     python3 ops/so-digest.py "$so"   # per-section sha256 + embedded paths: compare two hosts' builds
     step glibc;      floor=$(objdump -T "$so" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -n1); echo "$floor"
     case "$floor" in GLIBC_2.1[0-7]|GLIBC_2.[0-9]) ;; *) echo "needs $floor (> 2.17)" >&2; exit 1 ;; esac
     step import;     (cd dist/x86_64 && python3 -c 'import jane_lib, json; print(json.dumps(jane_lib.build_info()))')

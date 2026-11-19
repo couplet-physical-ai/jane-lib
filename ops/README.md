@@ -94,6 +94,27 @@ difference is that of two fp32 convolution codes; the compiled GPU path is bit-i
 `jl-gpu/kernels/backbone.cu` is compiled to `backbone.ptx` (virtual `compute_70`, embedded in the extension) by
 `python ops/gen-ptx.py` (needs libnvrtc: `pip install nvidia-cuda-nvrtc-cu12`); `--check` fails when the PTX is stale.
 
+## GPU check (on a GPU box)
+
+CI has no GPU. `ops/tests/gpu_check.py --shim DIR --models DIR` runs on a lane box: the checker loads on the GPU and
+on the CPU in one process, every fixture frame goes through both, and it passes when the features and P(hand)
+differ by at most 1e-5, every confident / pause choice agrees, and the GPU checker ran every forward on the GPU with
+no fallback (`gpu_failures == 0`). Exit 0 pass, 1 fail, 3 no usable GPU. Measured on a g7 (RTX PRO 4500 Blackwell):
+features 4.2e-6, P(hand) 3.9e-6, 229 / 229 agree. The gates that check a package on a GPU box should run it after
+the extension is installed (that wiring lives with those gates, outside this repository).
+
+## Reproducible builds
+
+- Two builds of one commit on the devbox in different source directories and fresh target directories give the same
+  `so_sha256` (9a0962b: `5a2d3841…`). No build-directory path reaches the file: `ops/so-digest.py FILE.so` lists
+  the embedded path prefixes (`/cargo/registry/…`, `/rustc/<hash>/…`, `/jane-lib/…` after the remaps).
+- CI's wheel of the same commit differs (`b6f5fa8b…`, same build id). The wheel step prints `ops/so-digest.py`
+  (per-section sha256 and paths) so the differing sections can be read off against a local build; the likely causes
+  are CI's crate cache (`kache`, restoring crates compiled elsewhere) or its registry path. Until that is closed, a
+  package's bytes are those of the host that built it, recorded in `build.json` (`so_sha256`, `build_id`).
+- `SOURCE_DATE_EPOCH` is the commit time when the build has `.git`, else whatever the caller passes, else `null` in
+  `build.json` (CI has no commit time). Nothing in the build reads it, so the bytes do not depend on it.
+
 ## Tests that need Python
 
 ```bash

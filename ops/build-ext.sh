@@ -25,9 +25,9 @@ if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
   dirty=$(git status --porcelain --untracked-files=no | head -c1)
   export JL_GIT_SHA="$(git rev-parse HEAD)${dirty:+-dirty}"
   export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-else  # a checkout without .git (CI): the caller says which commit this is
+else  # a checkout without .git (CI): the caller says which commit this is, and its time if it knows it (the bytes do
+      # not depend on it: nothing in the build reads it; build.json records null rather than a made-up 0)
   [ -n "${JL_GIT_SHA:-}" ] || { echo "no .git and no JL_GIT_SHA" >&2; exit 2; }
-  export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
 fi
 export JL_TARGET=$TARGET
 export JL_CPU=$CPU
@@ -47,7 +47,7 @@ import json, os, sys
 keys = ["JL_BUILD_ID", "JL_GIT_SHA", "JL_TARGET", "JL_CPU", "JL_TOOLCHAIN", "JL_LOCK_SHA256", "SOURCE_DATE_EPOCH"]
 out = sys.argv[1]
 sha = open(os.path.join(out, "jane_lib.abi3.so.sha256")).read().split()[0]
-facts = {k.removeprefix("JL_").lower(): os.environ[k] for k in keys} | {"so_sha256": sha}
+facts = {k.removeprefix("JL_").lower(): os.environ.get(k) for k in keys} | {"so_sha256": sha}
 open(os.path.join(out, "build.json"), "w").write(json.dumps(facts, indent=1) + "\n")
 print(json.dumps(facts, indent=1))
 PY

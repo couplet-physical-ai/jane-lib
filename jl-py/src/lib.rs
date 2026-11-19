@@ -407,6 +407,10 @@ impl PyLibrary {
     }
 
     /// `decide(task, verdict, att, history, sensors, frames, stage) -> {"action", "reflex", "confident", ...} | None`.
+    ///
+    /// The history and the sensors are converted for every library, as the typed decision point carries them;
+    /// neither built-in library reads them yet. They are kept for the libraries that will: the conversion costs about
+    /// 7.5 us a decision with eight history rows and under 1 us a tick for the sensors (devbox).
     #[expect(
         clippy::too_many_arguments,
         reason = "the supervisor's own decide() argument list, unchanged"
