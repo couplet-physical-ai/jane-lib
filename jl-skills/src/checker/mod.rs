@@ -359,6 +359,9 @@ pub struct CheckerStats {
     pub gpu_failures: u64,
     /// Device memory the GPU backbone holds now (weights + activation buffers; 0 on the CPU).
     pub gpu_bytes: u64,
+    /// The GPU the checker loaded on (multiprocessors, compute capability, driver), if it did; it stays recorded
+    /// after a failure moved the checker to the CPU.
+    pub gpu: Option<jl_gpu::GpuInfo>,
 }
 
 /// The last answer and what it was computed on.
@@ -387,6 +390,8 @@ pub struct HandChecker {
     net: ResNet18,
     head: Head,
     reuse: Reuse,
+    /// The GPU it loaded on, if any.
+    gpu: Option<jl_gpu::GpuInfo>,
     state: Mutex<State>,
 }
 
@@ -439,7 +444,12 @@ impl HandChecker {
             DeviceChoice::Cpu => (None, format!("{} (JL_CHECKER_DEVICE=cpu)", cpu())),
             DeviceChoice::Auto | DeviceChoice::Gpu => match jl_gpu::GpuBackbone::new(&folded.spec()) {
                 Ok(g) => {
-                    let d = format!("gpu {} ({} MB of weights)", g.device(), g.device_bytes() >> 20);
+                    let d = format!(
+                        "gpu {} ({} MB of weights; {})",
+                        g.device(),
+                        g.device_bytes() >> 20,
+                        g.info()
+                    );
                     (Some(g), d)
                 }
                 Err(e) if choice == DeviceChoice::Gpu => return Err(CheckerError::Gpu(e.to_string())),
@@ -451,6 +461,7 @@ impl HandChecker {
             net,
             head,
             reuse: Reuse::from_env(),
+            gpu: gpu.as_ref().map(jl_gpu::GpuBackbone::info),
             state: Mutex::new(State {
                 gpu,
                 device,
@@ -479,10 +490,12 @@ impl HandChecker {
     }
 
     /// The settings that shape the checker's answers and timings, as the library's build string records them:
-    /// `threads=<n>+reuse=<policy>` (`threads=2+reuse=exact`).
+    /// `threads=<n>+reuse=<policy>`, and on a GPU its multiprocessors, compute capability and driver
+    /// (`threads=2+reuse=exact+sms=58+cc=12.0+driver=12.8`).
     #[must_use]
     pub fn settings(&self) -> String {
-        format!("threads={}+reuse={}", threads(), self.reuse)
+        let base = format!("threads={}+reuse={}", threads(), self.reuse);
+        self.gpu.map_or_else(|| base.clone(), |g| format!("{base}+{g}"))
     }
 
     /// How the checker answered so far.
@@ -493,7 +506,11 @@ impl HandChecker {
             .gpu
             .as_ref()
             .map_or(0, |g| u64::try_from(g.device_bytes()).unwrap_or(u64::MAX));
-        CheckerStats { gpu_bytes, ..st.stats }
+        CheckerStats {
+            gpu_bytes,
+            gpu: self.gpu,
+            ..st.stats
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {

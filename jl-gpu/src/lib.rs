@@ -222,10 +222,41 @@ struct Buffers {
     feat: CudaSlice<f32>,
 }
 
+/// What shapes the backbone's numbers on a GPU besides the code.
+///
+/// The multiprocessor count sets the reduction splits (the order in which the late layers' sums are added), and the
+/// driver compiles the embedded PTX for the device's compute capability. Two GPUs that differ in any of these may
+/// differ in the last bits of the features (about 1e-6); one GPU gives the same bits on every run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuInfo {
+    /// Multiprocessors (the split's `busy` tiles are twice this).
+    pub sms: u32,
+    /// Compute capability (major, minor).
+    pub compute: (u32, u32),
+    /// The CUDA driver's version as the driver reports it (`1000 * major + 10 * minor`: 12080 is 12.8).
+    pub driver: u32,
+}
+
+impl std::fmt::Display for GpuInfo {
+    /// `sms=58+cc=12.0+driver=12.8`, as the library's build string records it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sms={}+cc={}.{}+driver={}.{}",
+            self.sms,
+            self.compute.0,
+            self.compute.1,
+            self.driver.div_euclid(1000),
+            self.driver.rem_euclid(1000).div_euclid(10)
+        )
+    }
+}
+
 /// The backbone on one GPU.
 #[derive(Debug)]
 pub struct GpuBackbone {
     device: String,
+    info: GpuInfo,
     stream: Arc<CudaStream>,
     conv: CudaFunction,
     splitk_sum: CudaFunction,
@@ -347,6 +378,7 @@ impl GpuBackbone {
     }
 
     fn init(spec: &NetSpec<'_>) -> Result<Self, GpuError> {
+        use cudarc::driver::sys::CUdevice_attribute as A;
         if CudaContext::device_count()? < 1 {
             return Err(GpuError::NoDevice);
         }
@@ -358,12 +390,26 @@ impl GpuBackbone {
         let device = ctx.name()?;
         let stream = ctx.new_stream()?;
         let module = ctx.load_module(Ptx::from_src(PTX))?;
-        let sms = ctx
-            .attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
-            .ok()
-            .and_then(|n| usize::try_from(n).ok())
+        let attr = |a| ctx.attribute(a).ok().and_then(|n| u32::try_from(n).ok());
+        let sms = attr(A::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
             .filter(|&n| n > 0)
             .unwrap_or(16);
+        let compute = (
+            attr(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).unwrap_or(0),
+            attr(A::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR).unwrap_or(0),
+        );
+        let mut driver: std::ffi::c_int = 0;
+        #[expect(unsafe_code, reason = "the driver's version: a plain driver API call")]
+        // SAFETY: `cuDriverGetVersion` writes one int through its pointer, which points to the live local `driver`;
+        // the driver library is present (checked in `new`) and a missing symbol panics inside cudarc, which `new`
+        // catches.
+        let got = unsafe { cudarc::driver::sys::cuDriverGetVersion(&raw mut driver) };
+        let driver = if got == cudarc::driver::sys::cudaError_enum::CUDA_SUCCESS {
+            u32::try_from(driver).unwrap_or(0)
+        } else {
+            0
+        };
+        let info = GpuInfo { sms, compute, driver };
         let conv = |c: &ConvSpec<'_>| -> Result<Conv, GpuError> {
             if c.weight.len() != prod(&[c.k, c.k, c.cin, c.cout], "conv weights")? || c.bias.len() != c.cout {
                 return Err(GpuError::Shape(format!(
@@ -396,6 +442,7 @@ impl GpuBackbone {
         stream.synchronize()?;
         Ok(Self {
             device,
+            info,
             conv: module.load_function(CONV_IGEMM.name)?,
             splitk_sum: module.load_function(SPLITK_SUM.name)?,
             max_pool: module.load_function(MAX_POOL.name)?,
@@ -404,7 +451,7 @@ impl GpuBackbone {
             stem,
             blocks,
             weight_bytes,
-            busy_tiles: sms.saturating_mul(2),
+            busy_tiles: usize::try_from(sms).unwrap_or(16).saturating_mul(2),
             buffers: Mutex::new(None),
             _module: module,
         })
@@ -414,6 +461,12 @@ impl GpuBackbone {
     #[must_use]
     pub fn device(&self) -> &str {
         &self.device
+    }
+
+    /// Its multiprocessors, compute capability and driver version.
+    #[must_use]
+    pub const fn info(&self) -> GpuInfo {
+        self.info
     }
 
     /// Device memory held (weights + activation buffers).
@@ -737,7 +790,7 @@ impl GpuBackbone {
 
 #[cfg(test)]
 mod tests {
-    use super::{KERNELS, PTX, Split, panic_text, split_for};
+    use super::{GpuInfo, KERNELS, PTX, Split, panic_text, split_for};
 
     /// Each `.entry` of the PTX: its name and its parameters' types, in order.
     fn entries(ptx: &str) -> Vec<(String, Vec<String>)> {
@@ -780,6 +833,16 @@ mod tests {
             texts,
             ["symbol cuFoo not found", "driver 470", "a panic with no message"]
         );
+    }
+
+    #[test]
+    fn gpu_info_reads_like_the_build_string() {
+        let i = GpuInfo {
+            sms: 58,
+            compute: (12, 0),
+            driver: 12080,
+        };
+        assert_eq!(i.to_string(), "sms=58+cc=12.0+driver=12.8");
     }
 
     #[test]

@@ -45,8 +45,12 @@ Read from the environment when a checker loads (`jl-skills/src/checker/mod.rs`):
 | `JL_CHECKER_THREADS` | threads for the resize and a CPU forward pass (once per process) | `2` |
 | `JL_CHECKER_REUSE` | `exact` (identical frame or resized image: the same answer, bit for bit), `off`, `delta:<x>` (also a resized image within mean abs diff x: **changes answers**) | `exact` |
 
-- The generic build records them in `Library.build` (`generic-rs-2+gpu+threads=2+reuse=exact`); the Python build
-  records its device (`generic-py-2+gpu`).
+- The generic build records them in `Library.build` (`generic-rs-2+gpu+threads=2+reuse=exact`), and on a GPU what
+  its numbers depend on besides the code: multiprocessors (they set the late layers' reduction splits, so the order
+  of their sums), compute capability and driver (it compiles the PTX): `...+sms=58+cc=12.0+driver=12.8`. Features
+  differ by about 1e-6 between GPUs that differ in these; one GPU gives the same bits on every run.
+  `checker_stats()` reports them too (`gpu_sms`, `gpu_cc`, `gpu_driver`). The Python build records its device
+  (`generic-py-2+gpu`).
 - A value that cannot be read is replaced by the default, logged once (`jane_lib` channel, warning) and counted as
   `input` in the first `take_errors()` of every library made under it (r1-rs and generic-rs; generic-py for
   `JL_CHECKER_DEVICE`). Never silently.

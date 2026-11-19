@@ -720,12 +720,16 @@ fn stats_dict<'py>(py: Python<'py>, s: &jl_skills::checker::CheckerStats) -> PyR
     d.set_item("gpu_forwards", s.gpu_forwards)?;
     d.set_item("gpu_failures", s.gpu_failures)?;
     d.set_item("gpu_bytes", s.gpu_bytes)?;
+    // the GPU the checker loaded on (None on the CPU): what its numbers depend on besides the code
+    d.set_item("gpu_sms", s.gpu.map(|g| g.sms))?;
+    d.set_item("gpu_cc", s.gpu.map(|g| format!("{}.{}", g.compute.0, g.compute.1)))?;
+    d.set_item("gpu_driver", s.gpu.map(|g| g.driver))?;
     Ok(d)
 }
 
 /// How the r1 library's hand checker for `models` answered so far in this process (every r1 library of one models
 /// directory shares it): calls, frame / input / delta reuse hits, forwards (on the GPU), GPU failures, the GPU
-/// backbone's device memory.
+/// backbone's device memory, and the GPU it loaded on (multiprocessors, compute capability, driver; None on the CPU).
 #[pyfunction]
 #[expect(
     clippy::needless_pass_by_value,

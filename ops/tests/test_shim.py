@@ -135,6 +135,9 @@ class Checker(unittest.TestCase):
         self.assertEqual(s["calls"], 2)
         self.assertEqual(s["forwards"], 1)
         self.assertTrue(c.device.startswith(("cpu", "gpu")))
+        on_gpu = c.device.startswith("gpu")   # the GPU's multiprocessors, compute capability and driver are recorded
+        self.assertEqual([s[k] is not None for k in ("gpu_sms", "gpu_cc", "gpu_driver")], [on_gpu] * 3)
+        self.assertEqual(s["gpu_failures"], 0)
         lo, hi = c.band()
         self.assertLess(lo, hi)
 
@@ -162,6 +165,7 @@ class CheckerSettings(unittest.TestCase):
     """The checker's settings from the environment: recorded in the generic build, unreadable values counted."""
 
     VARS = ("JL_CHECKER_DEVICE", "JL_CHECKER_THREADS", "JL_CHECKER_REUSE")
+    GPU = r"(\+sms=\d+\+cc=\d+\.\d+\+driver=\d+\.\d+)?"   # on a GPU: what its numbers depend on
 
     def setUp(self) -> None:
         self.saved = {k: os.environ.get(k) for k in self.VARS}
@@ -176,17 +180,18 @@ class CheckerSettings(unittest.TestCase):
     def test_the_build_records_threads_and_reuse(self) -> None:
         os.environ["JL_CHECKER_REUSE"] = "delta:0.5"
         lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
-        self.assertRegex(lib.build, r"^generic-rs-\d+\+(cpu|gpu)\+threads=\d+\+reuse=delta:0\.5$")
+        self.assertRegex(lib.build, r"^generic-rs-\d+\+(cpu|gpu)\+threads=\d+\+reuse=delta:0\.5" + self.GPU + "$")
         self.assertEqual(lib.take_errors(), {})
         os.environ.pop("JL_CHECKER_REUSE")
         lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
-        self.assertTrue(lib.build.endswith("+reuse=exact"), lib.build)
+        self.assertRegex(lib.build, r"\+reuse=exact" + self.GPU + "$")
+        self.assertEqual(lib.build.startswith("generic-rs-2+gpu"), "sms=" in lib.build)
 
     def test_unreadable_values_are_counted_never_silent(self) -> None:
         os.environ.update({"JL_CHECKER_DEVICE": "cpu", "JL_CHECKER_THREADS": "many", "JL_CHECKER_REUSE": "delta:x"})
         with self.assertLogs("jane_lib", "WARNING") as logs:
             lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
-        self.assertTrue(lib.build.endswith("+reuse=exact"), lib.build)   # the default stands in
+        self.assertRegex(lib.build, r"\+reuse=exact" + self.GPU + "$")   # the default stands in
         self.assertEqual(lib.take_errors(), {"input": 2})
         self.assertEqual(lib.take_errors(), {})
         self.assertTrue(any("JL_CHECKER_REUSE" in m for m in logs.output), logs.output)
