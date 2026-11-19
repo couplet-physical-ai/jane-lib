@@ -41,10 +41,17 @@ def _precision_api():
                            mkldnn=SimpleNamespace(fp32_precision="bf16", conv=p("bf16"), matmul=p("none")))
 
 
+class _CuBlas(SimpleNamespace):
+    """Older torch's cuBLAS flags module: an unknown name raises AssertionError, not AttributeError."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Unknown attribute {name}")
+
+
 def _legacy_api():
     """Older torch's flags: the `allow_tf32` booleans."""
     return SimpleNamespace(cudnn=SimpleNamespace(allow_tf32=True, enabled=True, deterministic=False),
-                           cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=True)))
+                           cuda=SimpleNamespace(matmul=_CuBlas(allow_tf32=True)))
 
 
 def _flags(b) -> dict:
@@ -92,9 +99,10 @@ def _torch_flags(torch) -> dict:
     for path in ("cudnn", "cudnn.conv", "cudnn.rnn", "cuda.matmul", "mkldnn", "mkldnn.conv", "mkldnn.matmul"):
         o = b
         for part in path.split("."):
-            o = getattr(o, part, None)
-        if o is not None and hasattr(o, "fp32_precision"):
-            out[path] = o.fp32_precision
+            o = None if o is None else ck._get(o, part)
+        v = None if o is None else ck._get(o, "fp32_precision")
+        if v is not None:
+            out[path] = v
     return out
 
 

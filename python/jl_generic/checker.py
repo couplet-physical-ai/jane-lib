@@ -66,16 +66,25 @@ _PRECISION_FLAGS = (("cudnn.conv", "fp32_precision", "ieee"), ("cuda.matmul", "f
 _LEGACY_FLAGS = (("cudnn", "allow_tf32", False), ("cuda.matmul", "allow_tf32", False))
 
 
+def _get(obj, attr):
+    """obj.attr, or None when this torch has no such flag (older torch's cuBLAS module raises AssertionError, not
+    AttributeError, for a name it does not know)."""
+    try:
+        return getattr(obj, attr)
+    except (AttributeError, AssertionError, RuntimeError):
+        return None
+
+
 def _flag_owners(backends, flags):
     """(object, attribute, full-fp32 value) for each flag of `flags` this torch has."""
     out = []
     for path, attr, value in flags:
         obj = backends
         for part in path.split("."):
-            obj = getattr(obj, part, None)
+            obj = _get(obj, part)
             if obj is None:
                 break
-        if obj is not None and hasattr(obj, attr):
+        if obj is not None and _get(obj, attr) is not None:
             out.append((obj, attr, value))
     return out
 
