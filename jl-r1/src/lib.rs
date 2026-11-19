@@ -40,6 +40,15 @@ use reflex::{ApproachFacts, State};
 /// The procedure this library decides for: the P4a task module's id (jl-tasks spells every procedure id, so this
 /// library's gate follows the task modules, as the generic library's does).
 pub use jl_task_p4a::TASK;
+
+/// The procedure gate: whether this library decides for `task`.
+///
+/// Only [`TASK`]; any other procedure, or none, gets no decision. A package that serves other procedures with another
+/// library dispatches on this same test.
+#[must_use]
+pub fn decides_for(task: Option<&str>) -> bool {
+    task == Some(TASK)
+}
 /// Centring offset at or below which the check goes on (mm).
 pub const ACCEPT_GO_MM: f64 = 4.0;
 /// Centring offset at or above which the check stops (mm).
@@ -306,7 +315,7 @@ impl<R: TransferRoutine + 'static> Library<R> for R1<R> {
     }
 
     fn decide(&mut self, p: &DecisionPoint<'_>, routine: &mut R) -> HookResult<Decision<R>> {
-        if p.task.as_ref().map(jl_core::TaskId::as_str) != Some(TASK) {
+        if !decides_for(p.task.as_ref().map(jl_core::TaskId::as_str)) {
             return Ok(None);
         }
         let k = cluster(p.failure_text());

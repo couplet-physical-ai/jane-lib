@@ -1,9 +1,12 @@
-"""Assemble the two library packages (`{library/r1.py, models/*}`, as install_library takes them).
+"""Assemble the library packages (`{library/r1.py, models/*}`, as install_library takes them).
 
     python assemble.py --models MODELS_DIR --out OUT_DIR [--so jane_lib.abi3.so]
 
 OUT_DIR/generic-py: the Python build (library/jl_generic/), OUT_DIR/generic-rs: the compiled build (the x86_64 abi3
 extension given by --so). Both carry the same bridge.py and models/ (hand.json, resnet18.safetensors).
+OUT_DIR/hybrid-rs (with --so): the compiled hybrid (package/hybrid_rs.py: the round-1 port for its own procedure, the
+generic library for every other), with generic-rs's files and the round-1 port's head as well (models/hand_r1.json,
+the same head as hand.json).
 """
 from __future__ import annotations
 
@@ -35,6 +38,14 @@ def common(dst: Path, models: Path) -> None:
     shutil.copyfile(models / "resnet18.safetensors", dst / "models" / "resnet18.safetensors")
 
 
+def hybrid(dst: Path, models: Path, so: Path) -> None:
+    """The hybrid-rs package: generic-rs's layout with the hybrid loader, plus the round-1 port's head name."""
+    common(dst, models)
+    shutil.copy2(HERE / "package" / "hybrid_rs.py", dst / "library" / "r1.py")   # the supervisor's slot name
+    shutil.copyfile(so, dst / "library" / "jane_lib.abi3.so")
+    shutil.copyfile(dst / "models" / "hand.json", dst / "models" / "hand_r1.json")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", required=True, type=Path)
@@ -53,6 +64,9 @@ def main() -> None:
         shutil.copy2(HERE / "package" / "generic_rs.py", rs / "library" / "r1.py")   # the supervisor's slot name
         shutil.copyfile(a.so, rs / "library" / "jane_lib.abi3.so")
         print(f"{rs} sha {files_sha(rs)}")
+        hy = a.out / "hybrid-rs"
+        hybrid(hy, a.models, a.so)
+        print(f"{hy} sha {files_sha(hy)}")
 
 
 if __name__ == "__main__":

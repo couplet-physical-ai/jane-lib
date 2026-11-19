@@ -640,6 +640,15 @@ fn count_env_problems(py: Python<'_>, lib: &PyLibrary) {
     }
 }
 
+/// Whether the round-1 port decides for the procedure `task` (its own gate, `jl_r1::decides_for`).
+///
+/// The hybrid package's loader makes the round-1 port for such a procedure and the generic library for every other.
+#[pyfunction]
+#[pyo3(signature = (task = None))]
+fn r1_decides(task: Option<&str>) -> bool {
+    jl_r1::decides_for(task)
+}
+
 /// Makes a library for the supervisor `sup`: `library` = `"r1"` (the round-1 port) or `"null"` (no answers);
 /// `models` = the package's `models/` directory; `loader` = the loader module's name (`r1`, `r2`, ...), reported as
 /// the library's `version`.
@@ -856,6 +865,7 @@ fn jane_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHandChecker>()?;
     m.add_function(wrap_pyfunction!(make, m)?)?;
     m.add_function(wrap_pyfunction!(make_generic, m)?)?;
+    m.add_function(wrap_pyfunction!(r1_decides, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(checker_stats, m)?)?;
     Ok(())
