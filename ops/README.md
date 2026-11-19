@@ -63,9 +63,31 @@ Read from the environment when a checker loads (`jl-skills/src/checker/mod.rs`):
 monitor and hold release the interpreter lock while the checker runs, so they read **copies** of the frames
 (`jl-py` `conv::frames_copied`): numpy's borrow flag stops other Rust code from writing an array, not another Python
 thread (a camera reader refilling its buffer), and the supervisor does not promise a fresh array per tick. The other
-hooks hold the lock and read the arrays in place. Measured cost (devbox, aarch64, a 640x480 RGB frame, `monitor` on a
-frame the checker answers from its cache, 2,500 calls): p50 0.026 -> 0.045 ms, p95 0.028 -> 0.054 ms per call with
-the top camera only (+0.019 ms, one memcpy of 0.9 MB); +0.075 ms p50 with three cameras.
+hooks hold the lock and read the arrays in place. Measured cost (640x480 RGB frames, `monitor` on a frame the checker
+answers from its cache, 2,500 calls, p50):
+
+| machine | top camera only | three cameras (the supervisor's `top`, `wrist_l`, `wrist_r`) |
+|---|---|---|
+| devbox (aarch64) | 0.026 -> 0.045 ms (+0.019) | +0.075 ms |
+| g7.8xlarge host CPU (x86_64, the lanes) | 0.029 -> 0.081 ms (+0.052) | 0.030 -> 0.266 ms (+0.236) |
+
+The supervisor asks every 1/3 s, so three cameras cost 0.07 % of a tick. Reusing the copy buffers between calls
+was tried and changes nothing (the cost is memory bandwidth, not allocation).
+
+## Checker parity between the builds
+
+Measured on the replay fixture's 229 top frames (`python/tests/test_checker.py` runs the CPU half in CI):
+
+| pair | max abs diff P(hand) | max abs diff features | same side of every edge |
+|---|---|---|---|
+| generic-py CPU vs compiled CPU (devbox, x86) | 6.3e-6, 3.7e-6 | 5e-6, 8.6e-6 | 229 / 229 |
+| generic-py GPU, full fp32 (`fp32_forward`) vs compiled GPU | 1.3e-5 | 1.5e-5 | 229 / 229 |
+| generic-py GPU, TF32 (torch's default, before `fp32_forward`) vs compiled GPU | 3.7e-3 | 4.9e-3 | 229 / 229 |
+| compiled GPU vs compiled CPU | 3.9e-6 | 4.2e-6 | 229 / 229 |
+| torch GPU fp32 vs torch CPU (cuDNN's own algorithms) | 1.1e-5 | 1.5e-5 | 229 / 229 |
+
+GPU: RTX PRO 4500 Blackwell (82 SMs, cc 12.0, driver 580 / CUDA 13.0), torch 2.11. The builds' remaining
+difference is that of two fp32 convolution codes; the compiled GPU path is bit-identical run to run.
 
 ## GPU kernels
 
