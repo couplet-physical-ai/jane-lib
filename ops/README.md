@@ -35,6 +35,25 @@ target, cpu level, toolchain and the `Cargo.lock` sha256; `build.json` beside th
   and hash-checked again: the bytes the library ships (`0f8bfa1e…`).
 - `models/hand_r1.json`: the r1 logistic head (and band) over the backbone's features.
 
+## Checker settings
+
+Read from the environment when a checker loads (`jl-skills/src/checker/mod.rs`):
+
+| variable | values | default |
+|---|---|---|
+| `JL_CHECKER_DEVICE` | `auto` (the GPU when usable, else the CPU), `cpu`, `gpu` (or fail to load) | `auto` |
+| `JL_CHECKER_THREADS` | threads for the resize and a CPU forward pass (once per process) | `2` |
+| `JL_CHECKER_REUSE` | `exact` (identical frame or resized image: the same answer, bit for bit), `off`, `delta:<x>` (also a resized image within mean abs diff x: **changes answers**) | `exact` |
+
+- The generic build records them in `Library.build` (`generic-rs-2+gpu+threads=2+reuse=exact`); the Python build
+  records its device (`generic-py-2+gpu`).
+- A value that cannot be read is replaced by the default, logged once (`jane_lib` channel, warning) and counted as
+  `input` in the first `take_errors()` of every library made under it (r1-rs and generic-rs; generic-py for
+  `JL_CHECKER_DEVICE`). Never silently.
+- **C2 and every paired comparison pin `JL_CHECKER_REUSE=exact`** (or leave it unset) on every lane, and set
+  `JL_CHECKER_DEVICE` the same for all four libraries. `delta` reuse is a different library under the same name
+  (r1-rs's build string does not show it).
+
 ## GPU kernels
 
 `jl-gpu/kernels/backbone.cu` is compiled to `backbone.ptx` (virtual `compute_70`, embedded in the extension) by

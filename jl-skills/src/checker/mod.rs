@@ -7,6 +7,15 @@
 //!
 //! Preprocessing is the one the head was fit with: RGB, bilinear resize to short side `side` (bit-exact with the
 //! imaging library used at fit time, [`resample`]), scale to `[0, 1]`, `ImageNet` mean / std normalisation.
+//!
+//! Settings, read from the environment when the checker loads (each value that cannot be read is reported by
+//! [`env_problems`] and replaced by the default; the shim logs and counts it as `input`):
+//! - `JL_CHECKER_DEVICE`: `auto` (the default), `cpu` or `gpu` ([`DeviceChoice`]);
+//! - `JL_CHECKER_THREADS`: threads for the resize and a CPU forward pass (default 2);
+//! - `JL_CHECKER_REUSE`: `exact` (the default), `off` or `delta:<x>` ([`Reuse`]). `delta` changes answers: runs that
+//!   compare builds pin `exact` (or leave it unset).
+//!
+//! The thread count and the reuse policy are part of the library's build string ([`HandChecker::settings`]).
 
 pub mod resample;
 mod resnet;
@@ -91,15 +100,115 @@ pub enum DeviceChoice {
 }
 
 impl DeviceChoice {
-    /// From `JL_CHECKER_DEVICE`.
+    /// From `JL_CHECKER_DEVICE` (unset or unreadable: [`Self::Auto`]; see [`env_problems`]).
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("JL_CHECKER_DEVICE").ok().as_deref() {
-            Some("cpu") => Self::Cpu,
-            Some("gpu") => Self::Gpu,
-            Some(_) | None => Self::Auto,
+        setting(DEVICE_VAR, Self::parse, Self::Auto).0
+    }
+
+    /// `auto`, `cpu` or `gpu` (any case).
+    #[must_use]
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "cpu" => Some(Self::Cpu),
+            "gpu" => Some(Self::Gpu),
+            _ => None,
         }
     }
+
+    /// The setting's name, as `JL_CHECKER_DEVICE` spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        }
+    }
+}
+
+/// The environment variable of the device choice.
+pub const DEVICE_VAR: &str = "JL_CHECKER_DEVICE";
+/// The environment variable of the thread count.
+pub const THREADS_VAR: &str = "JL_CHECKER_THREADS";
+/// The environment variable of the reuse policy.
+pub const REUSE_VAR: &str = "JL_CHECKER_REUSE";
+/// Threads when `JL_CHECKER_THREADS` is unset.
+pub const DEFAULT_THREADS: usize = 2;
+
+/// A checker setting in the environment that could not be read (the default is used instead).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvProblem {
+    /// The variable.
+    pub var: &'static str,
+    /// Its value as found.
+    pub value: String,
+    /// The setting used instead.
+    pub used: String,
+}
+
+impl std::fmt::Display for EnvProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let expected = match self.var {
+            DEVICE_VAR => "auto, cpu or gpu",
+            THREADS_VAR => "a thread count above 0",
+            REUSE_VAR => "off, exact or delta:<x>, x a finite number >= 0",
+            _ => "a known value",
+        };
+        write!(
+            f,
+            "{}={:?} is not {expected}; using {}",
+            self.var, self.value, self.used
+        )
+    }
+}
+
+/// A setting from the environment: its value (the default when unset, empty or unreadable) and the problem, if any.
+fn setting<T: std::fmt::Display>(
+    var: &'static str,
+    parse: impl Fn(&str) -> Option<T>,
+    default: T,
+) -> (T, Option<EnvProblem>) {
+    let raw = match std::env::var(var) {
+        Ok(v) if v.trim().is_empty() => return (default, None),
+        Ok(v) => v,
+        Err(std::env::VarError::NotPresent) => return (default, None),
+        Err(std::env::VarError::NotUnicode(v)) => v.to_string_lossy().into_owned(),
+    };
+    parse(raw.trim()).map_or_else(
+        || {
+            let used = default.to_string();
+            (default, Some(EnvProblem { var, value: raw, used }))
+        },
+        |v| (v, None),
+    )
+}
+
+impl std::fmt::Display for DeviceChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The checker settings in the environment that cannot be read, each with the default used instead.
+///
+/// Empty when every setting is unset or readable. The shim logs each and counts it as `input` for every library it
+/// makes.
+#[must_use]
+pub fn env_problems() -> Vec<EnvProblem> {
+    [
+        setting(DEVICE_VAR, DeviceChoice::parse, DeviceChoice::Auto).1,
+        setting(THREADS_VAR, parse_threads, DEFAULT_THREADS).1,
+        setting(REUSE_VAR, Reuse::parse, Reuse::Exact).1,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn parse_threads(v: &str) -> Option<usize> {
+    v.parse().ok().filter(|&n: &usize| n > 0)
 }
 
 /// The logistic head.
@@ -165,19 +274,25 @@ fn f64_to_f32(x: f64) -> f32 {
     num_traits::ToPrimitive::to_f32(&x).unwrap_or(f32::NAN)
 }
 
-/// Threads for one forward pass: `JL_CHECKER_THREADS` (default 2).
-fn threads() -> usize {
-    std::env::var("JL_CHECKER_THREADS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n: &usize| n > 0)
-        .unwrap_or(2)
+/// Threads for one forward pass: `JL_CHECKER_THREADS` (default [`DEFAULT_THREADS`]).
+fn threads_from_env() -> usize {
+    setting(THREADS_VAR, parse_threads, DEFAULT_THREADS).0
 }
 
 fn pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(threads()).build().ok())
-        .as_ref()
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads_from_env())
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+/// The threads the checker runs on in this process (the pool is made once, at the first checker).
+fn threads() -> usize {
+    pool().map_or(1, rayon::ThreadPool::current_num_threads)
 }
 
 /// When the checker reuses its last answer instead of running the backbone.
@@ -194,15 +309,33 @@ pub enum Reuse {
 }
 
 impl Reuse {
-    /// From `JL_CHECKER_REUSE`: `off`, `exact` (the default) or `delta:<mean abs diff>`.
+    /// From `JL_CHECKER_REUSE` (unset or unreadable: [`Self::Exact`]; see [`env_problems`]).
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("JL_CHECKER_REUSE").ok().as_deref() {
-            Some("off") => Self::Off,
-            Some(v) if v.starts_with("delta:") => {
-                v.trim_start_matches("delta:").parse().map_or(Self::Exact, Self::Delta)
-            }
-            Some(_) | None => Self::Exact,
+        setting(REUSE_VAR, Self::parse, Self::Exact).0
+    }
+
+    /// `off`, `exact` or `delta:<mean abs diff>` (a finite number >= 0).
+    #[must_use]
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "exact" => Some(Self::Exact),
+            other => other
+                .strip_prefix("delta:")
+                .and_then(|d| d.trim().parse::<f32>().ok())
+                .filter(|d| d.is_finite() && *d >= 0.0)
+                .map(Self::Delta),
+        }
+    }
+}
+
+impl std::fmt::Display for Reuse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Exact => f.write_str("exact"),
+            Self::Delta(d) => write!(f, "delta:{d}"),
         }
     }
 }
@@ -343,6 +476,13 @@ impl HandChecker {
     #[must_use]
     pub const fn reuse(&self) -> Reuse {
         self.reuse
+    }
+
+    /// The settings that shape the checker's answers and timings, as the library's build string records them:
+    /// `threads=<n>+reuse=<policy>` (`threads=2+reuse=exact`).
+    #[must_use]
+    pub fn settings(&self) -> String {
+        format!("threads={}+reuse={}", threads(), self.reuse)
     }
 
     /// How the checker answered so far.
@@ -506,5 +646,42 @@ impl HandChecker {
         let p = 1.0 / (1.0 + (-z).exp());
         // the sigmoid of a finite logit is in [0, 1]
         Prob::new(f64::from(p)).map_err(|_| CheckerError::NonFinite(p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEVICE_VAR, DeviceChoice, EnvProblem, REUSE_VAR, Reuse};
+
+    #[test]
+    fn settings_parse_and_print_back() {
+        assert_eq!(DeviceChoice::parse("GPU"), Some(DeviceChoice::Gpu));
+        assert_eq!(DeviceChoice::parse("tpu"), None);
+        for (text, want) in [
+            ("off", Some(Reuse::Off)),
+            ("exact", Some(Reuse::Exact)),
+            ("delta:0.5", Some(Reuse::Delta(0.5))),
+            ("delta:x", None),
+            ("delta:-1", None),
+            ("delta:inf", None),
+            ("delta:NaN", None),
+            ("near", None),
+        ] {
+            assert_eq!(Reuse::parse(text), want, "{text}");
+            if let Some(r) = want {
+                assert_eq!(r.to_string(), text);
+            }
+        }
+        let p = EnvProblem {
+            var: REUSE_VAR,
+            value: "delta:x".to_owned(),
+            used: Reuse::Exact.to_string(),
+        };
+        assert_eq!(
+            p.to_string(),
+            "JL_CHECKER_REUSE=\"delta:x\" is not off, exact or delta:<x>, x a finite number >= 0; using exact"
+        );
+        assert_eq!(DeviceChoice::Auto.to_string(), "auto");
+        assert_eq!(DEVICE_VAR, "JL_CHECKER_DEVICE");
     }
 }

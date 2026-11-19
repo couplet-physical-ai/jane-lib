@@ -16,7 +16,7 @@ import math
 from pathlib import Path
 from typing import NamedTuple
 
-from .checker import HAND_GATE, CheckerError, Gate, HandChecker, resolve_device
+from .checker import HAND_GATE, CheckerError, Gate, HandChecker, device_problem, resolve_device
 from .failures import classify
 from .ladder import HAND_RECENT_TICKS, MAX_RUN_DECISIONS, Facts, Family, Memory, budget, plan
 from .recover import TOP_CAMERA, AskError, Ctx, arm_name, ask, run_for
@@ -68,6 +68,10 @@ class Generic(_Base):
         self.version = f"{VERSION}+{'gpu' if self.device.startswith('cuda') else 'cpu'}"
         self.errors: dict = {}
         self.n_default = 0
+        problem = device_problem() if checker is None and device is None else None
+        if problem is not None:   # a setting that cannot be read: logged and counted, never silent
+            log.warning("hand checker setting: %s; counted as input", problem)
+            self.count("input")
 
     def count(self, kind: str) -> None:
         self.errors[kind] = min(self.errors.get(kind, 0) + 1, 2 ** 32 - 1)

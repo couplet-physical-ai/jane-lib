@@ -53,6 +53,10 @@ impl HandModel for checker::HandChecker {
             "cpu"
         }
     }
+
+    fn settings(&self) -> Option<String> {
+        Some(Self::settings(self))
+    }
 }
 
 /// The hand checker of a package's `models/` directory (`resnet18.safetensors` and `hand.json`).

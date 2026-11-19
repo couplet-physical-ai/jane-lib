@@ -70,8 +70,8 @@ A library package is `{library/rK.py, library/jane_lib.abi3.so, models/*}`; the 
   the night's records and the library history therefore name the same thing.
 - `Library.build` names the build that answered:
   - `r1-rs`: the faithful port of round 1, `jl-r1`, packaged by `jl-r1/package/assemble.py`;
-  - `generic-rs-N`: the generic library, `jl-skills`, revision N, with the checker's device appended, e.g.
-    `generic-rs-2+gpu`.
+  - `generic-rs-N`: the generic library, `jl-skills`, revision N, with the checker's device, thread count and
+    reuse policy appended, e.g. `generic-rs-2+gpu+threads=2+reuse=exact`.
 - `jane_lib.build_info()` (and `library/jane_lib.build.json` in an r1-rs package) says which commit and toolchain
   built the extension.
 

@@ -44,9 +44,21 @@ class CheckerError(Exception):
         self.kind = kind
 
 
+DEVICE_CHOICES = ("auto", "cpu", "gpu")
+
+
+def device_problem() -> str | None:
+    """Why `JL_CHECKER_DEVICE` cannot be read (then `auto` is used), or None (unset, empty or readable), as the Rust
+    build's checker settings: the library logs it and counts it as `input`, never silently."""
+    v = os.environ.get("JL_CHECKER_DEVICE", "").strip()
+    if not v or v.lower() in DEVICE_CHOICES:
+        return None
+    return f"JL_CHECKER_DEVICE={v!r} is not auto, cpu or gpu; using auto"
+
+
 def resolve_device(choice: str | None = None) -> str:
     """The torch device of the backbone for `choice` (default: `JL_CHECKER_DEVICE`, else `auto`)."""
-    choice = (choice or os.environ.get("JL_CHECKER_DEVICE") or "auto").lower()
+    choice = (choice or os.environ.get("JL_CHECKER_DEVICE", "").strip() or "auto").lower()
     if choice == "cpu":
         return "cpu"
     import torch

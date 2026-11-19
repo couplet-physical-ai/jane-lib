@@ -117,6 +117,14 @@ def test_a_failing_checker_gives_no_answer_and_is_counted():
     assert lib.version == "generic-py-2+cpu"
 
 
+def test_an_unreadable_device_setting_is_counted(monkeypatch):
+    monkeypatch.setenv("JL_CHECKER_DEVICE", "tpu")
+    lib = Generic(_Sup(), lambda req: {"kind": "error", "reason": "no routine"}, Path("."))
+    assert lib.take_errors() == {"input": 1} and lib.version.endswith(("+cpu", "+gpu"))
+    monkeypatch.setenv("JL_CHECKER_DEVICE", " CPU ")
+    assert Generic(_Sup(), lambda req: {}, Path(".")).take_errors() == {}
+
+
 def _decide(lib, n, reason):
     d = lib.decide("scripted", {"arm": "left"}, {"n": n, "reason": reason}, [], {}, {}, "")
     rep = d["run"](None, None) if d is not None and d.get("run") else None

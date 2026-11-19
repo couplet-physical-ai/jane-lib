@@ -61,7 +61,7 @@ pub struct PyLibrary {
     logged: Mutex<Vec<ErrorKind>>,
     /// The loader's name (`r1`, `r2`, ...) when the loader gave it, else [`Self::build`].
     version: String,
-    /// The build that answers (`r1-rs`, `generic-rs-2+gpu`, ...).
+    /// The build that answers (`r1-rs`, `generic-rs-2+gpu+threads=2+reuse=exact`, ...).
     build: String,
 }
 
@@ -247,8 +247,8 @@ impl PyLibrary {
         &self.version
     }
 
-    /// The build that answers: `r1-rs` (the round-1 port) or `generic-rs-N` with the checker's device
-    /// (`generic-rs-2+gpu`); `jane_lib.build_info()` gives the commit and toolchain.
+    /// The build that answers: `r1-rs` (the round-1 port) or `generic-rs-N` with the checker's device and settings
+    /// (`generic-rs-2+gpu+threads=2+reuse=exact`); `jane_lib.build_info()` gives the commit and toolchain.
     #[getter]
     fn build(&self) -> &str {
         &self.build
@@ -556,6 +556,32 @@ fn log_checker_device(py: Python<'_>, models: &std::path::Path) {
     log(py, level, &msg);
 }
 
+/// Logs the hand checker's settings in the environment that cannot be read (`JL_CHECKER_DEVICE`, `_THREADS`,
+/// `_REUSE`: each replaced by its default; logged once per process and value) and counts each as `input` on `lib`, so
+/// every library made under them reports them in its first `take_errors()`; never silently.
+fn count_env_problems(py: Python<'_>, lib: &PyLibrary) {
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    for problem in jl_skills::checker::env_problems() {
+        lib.link.count(ErrorKind::Input);
+        let text = problem.to_string();
+        let first = {
+            let mut seen = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = !seen.contains(&text);
+            if first {
+                seen.push(text.clone());
+            }
+            first
+        };
+        if first {
+            log(
+                py,
+                "warning",
+                &format!("hand checker setting: {text}; counted as input"),
+            );
+        }
+    }
+}
+
 /// Makes a library for the supervisor `sup`: `library` = `"r1"` (the round-1 port) or `"null"` (no answers);
 /// `models` = the package's `models/` directory; `loader` = the loader module's name (`r1`, `r2`, ...), reported as
 /// the library's `version`.
@@ -569,18 +595,28 @@ fn make(
     loader: Option<String>,
 ) -> PyResult<PyLibrary> {
     let cfg = ccfg(sup.bind(py));
-    let factory: Factory = match library {
-        "null" => Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
+    let (factory, checks): (Factory, bool) = match library {
+        "null" => (
+            Box::new(|| -> Result<BoxedLibrary, LibraryError> { Ok(Box::new(NullLibrary)) }),
+            false,
+        ),
         "r1" => {
             let models = models.ok_or_else(|| PyValueError::new_err("the r1 library needs its models directory"))?;
             log_checker_device(py, &models);
-            Box::new(move || -> Result<BoxedLibrary, LibraryError> {
-                Ok(Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models)?))
-            })
+            (
+                Box::new(move || -> Result<BoxedLibrary, LibraryError> {
+                    Ok(Box::new(jl_r1::R1::<PyRoutine>::new(&cfg, &models)?))
+                }),
+                true,
+            )
         }
         other => return Err(PyValueError::new_err(format!("unknown library {other:?}"))),
     };
-    PyLibrary::new(factory, sup, None, loader)
+    let lib = PyLibrary::new(factory, sup, None, loader)?;
+    if checks {
+        count_env_problems(py, &lib);
+    }
+    Ok(lib)
 }
 
 /// Makes the generic library for the supervisor `sup`: `bridge` = the routine adapter module (its
@@ -603,7 +639,9 @@ fn make_generic(
     }
     let factory: Factory =
         Box::new(move || jl_skills::make_generic_with::<PyRoutine>(&cfg, &models_dir, jl_tasks::modules()));
-    PyLibrary::new(factory, sup, Some(bridge), loader)
+    let lib = PyLibrary::new(factory, sup, Some(bridge), loader)?;
+    count_env_problems(py, &lib);
+    Ok(lib)
 }
 
 /// Build facts of this extension (target, profile, versions).
@@ -676,16 +714,8 @@ impl PyHandChecker {
     #[pyo3(signature = (models_dir, reuse = "exact"))]
     #[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts arguments as owned values")]
     fn py_new(models_dir: PathBuf, reuse: &str) -> PyResult<Self> {
-        use jl_skills::checker::Reuse;
-        let reuse = match reuse {
-            "off" => Reuse::Off,
-            "exact" => Reuse::Exact,
-            d => Reuse::Delta(
-                d.strip_prefix("delta:")
-                    .and_then(|v| v.parse().ok())
-                    .ok_or_else(|| PyValueError::new_err(format!("reuse {d:?}: off, exact or delta:<x>")))?,
-            ),
-        };
+        let reuse = jl_skills::checker::Reuse::parse(reuse)
+            .ok_or_else(|| PyValueError::new_err(format!("reuse {reuse:?}: off, exact or delta:<x>, x >= 0")))?;
         jl_skills::checker::HandChecker::load(&models_dir)
             .map(|c| Self(c.with_reuse(reuse)))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))

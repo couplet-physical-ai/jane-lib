@@ -150,5 +150,52 @@ class Checker(unittest.TestCase):
             jane_lib.HandChecker("/nonexistent/models")
 
 
+class Bridge:
+    """The generic library's bridge module: every request is answered with an error (no routine here)."""
+
+    @staticmethod
+    def handle(sup, text: str) -> str:
+        return json.dumps({"kind": "error", "reason": "no routine"})
+
+
+class CheckerSettings(unittest.TestCase):
+    """The checker's settings from the environment: recorded in the generic build, unreadable values counted."""
+
+    VARS = ("JL_CHECKER_DEVICE", "JL_CHECKER_THREADS", "JL_CHECKER_REUSE")
+
+    def setUp(self) -> None:
+        self.saved = {k: os.environ.get(k) for k in self.VARS}
+
+    def tearDown(self) -> None:
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_the_build_records_threads_and_reuse(self) -> None:
+        os.environ["JL_CHECKER_REUSE"] = "delta:0.5"
+        lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
+        self.assertRegex(lib.build, r"^generic-rs-\d+\+(cpu|gpu)\+threads=\d+\+reuse=delta:0\.5$")
+        self.assertEqual(lib.take_errors(), {})
+        os.environ.pop("JL_CHECKER_REUSE")
+        lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
+        self.assertTrue(lib.build.endswith("+reuse=exact"), lib.build)
+
+    def test_unreadable_values_are_counted_never_silent(self) -> None:
+        os.environ.update({"JL_CHECKER_DEVICE": "cpu", "JL_CHECKER_THREADS": "many", "JL_CHECKER_REUSE": "delta:x"})
+        with self.assertLogs("jane_lib", "WARNING") as logs:
+            lib = jane_lib.make_generic(Sup(), Bridge, MODELS)
+        self.assertTrue(lib.build.endswith("+reuse=exact"), lib.build)   # the default stands in
+        self.assertEqual(lib.take_errors(), {"input": 2})
+        self.assertEqual(lib.take_errors(), {})
+        self.assertTrue(any("JL_CHECKER_REUSE" in m for m in logs.output), logs.output)
+        r1 = jane_lib.make(Sup(), "r1", MODELS)   # the round-1 port reads the same settings: counted too
+        self.assertEqual(r1.take_errors(), {"input": 2})
+        os.environ["JL_CHECKER_DEVICE"] = "tpu"
+        self.assertEqual(jane_lib.make(Sup(), "null", None).take_errors(), {})   # no checker, nothing to count
+        self.assertEqual(jane_lib.make_generic(Sup(), Bridge, MODELS).take_errors(), {"input": 3})
+
+
 if __name__ == "__main__":
     unittest.main()

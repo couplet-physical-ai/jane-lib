@@ -27,7 +27,8 @@ use crate::ladder::{Facts, HAND_RECENT_TICKS, Plan, Strategy};
 use crate::recover::{Shared, TOP_CAMERA, lock, recovery, recovery_strategy};
 use crate::tasks::TaskModule;
 
-/// The library's version string (the checker's device is appended: `generic-rs-2+gpu`).
+/// The library's version string (the checker's device and settings are appended:
+/// `generic-rs-2+gpu+threads=2+reuse=exact`).
 pub const VERSION: &str = "generic-rs-2";
 /// An attempt shorter than this made no motion.
 pub const INSTANT: Seconds = Seconds::new(0.5);
@@ -54,6 +55,11 @@ pub trait HandModel: Send {
     /// Where it runs, for the library's version (`cpu` or `gpu`).
     fn device(&self) -> &'static str {
         "cpu"
+    }
+    /// Its settings that shape answers or timings, for the library's version after the device
+    /// (`threads=2+reuse=exact`); none for a model with no settings.
+    fn settings(&self) -> Option<String> {
+        None
     }
 }
 
@@ -143,7 +149,10 @@ impl<H: HandModel> Generic<H> {
     #[must_use]
     pub fn new(task: Option<Arc<dyn TaskModule>>, hand: H) -> Self {
         Self {
-            version: format!("{VERSION}+{}", hand.device()),
+            version: hand.settings().map_or_else(
+                || format!("{VERSION}+{}", hand.device()),
+                |s| format!("{VERSION}+{}+{s}", hand.device()),
+            ),
             shared: Arc::new(Mutex::new(Shared::default())),
             task,
             hand,
