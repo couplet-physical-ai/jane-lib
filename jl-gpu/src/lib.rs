@@ -266,6 +266,15 @@ fn split_for(tiles: usize, kk: usize, busy: usize) -> Result<Split, GpuError> {
     })
 }
 
+/// A caught panic's message: a `&'static str` (`panic!("literal")`, `expect`) or a `String` (`panic!("{x}")`).
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|m| (*m).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_owned())
+}
+
 fn i32_of(n: usize, what: &str) -> Result<i32, GpuError> {
     i32::try_from(n).map_err(|_| GpuError::Shape(format!("{what} {n} too large")))
 }
@@ -333,9 +342,8 @@ impl GpuBackbone {
         if !present {
             return Err(GpuError::NoDriver);
         }
-        // a driver too old for a symbol cudarc binds panics inside cudarc: report it as an init failure
-        catch_unwind(AssertUnwindSafe(|| Self::init(spec)))
-            .unwrap_or_else(|p| Err(GpuError::Init(p.downcast_ref::<String>().cloned().unwrap_or_default())))
+        // a driver too old for a symbol cudarc binds panics inside cudarc: report it as an init failure, with its text
+        catch_unwind(AssertUnwindSafe(|| Self::init(spec))).unwrap_or_else(|p| Err(GpuError::Init(panic_text(&*p))))
     }
 
     fn init(spec: &NetSpec<'_>) -> Result<Self, GpuError> {
@@ -729,7 +737,7 @@ impl GpuBackbone {
 
 #[cfg(test)]
 mod tests {
-    use super::{KERNELS, PTX, Split, split_for};
+    use super::{KERNELS, PTX, Split, panic_text, split_for};
 
     /// Each `.entry` of the PTX: its name and its parameters' types, in order.
     fn entries(ptx: &str) -> Vec<(String, Vec<String>)> {
@@ -757,6 +765,21 @@ mod tests {
             .map(|k| (k.name.to_owned(), k.params.iter().map(|p| p.ptx().to_owned()).collect()))
             .collect();
         assert_eq!(entries(PTX), want);
+    }
+
+    #[test]
+    fn an_init_panic_keeps_its_text() {
+        // the payloads `panic!("literal")`, `panic!("{x}")` and `panic_any(7_u8)` carry
+        let payloads: [Box<dyn std::any::Any + Send>; 3] = [
+            Box::new("symbol cuFoo not found"),
+            Box::new(format!("driver {}", 470)),
+            Box::new(7_u8),
+        ];
+        let texts: Vec<String> = payloads.iter().map(|p| panic_text(&**p)).collect();
+        assert_eq!(
+            texts,
+            ["symbol cuFoo not found", "driver 470", "a panic with no message"]
+        );
     }
 
     #[test]
