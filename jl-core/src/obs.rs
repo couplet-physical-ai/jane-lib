@@ -6,6 +6,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::ValueError;
+use crate::point::Arm;
+use crate::touch::WristLoad;
 
 /// A bench camera's name as the robot reports it (e.g. the top camera or a wrist camera).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -223,6 +225,23 @@ pub struct Sensors {
     pub right: ArmSensors,
     /// Everything else the robot reported, by name.
     pub extra: BTreeMap<String, SensorValue>,
+    /// The left wrist's force reading (`left_wrist_force_n`, `left_wrist_torque_nm`; `None` = not reported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_wrist: Option<WristLoad>,
+    /// The right wrist's force reading (`right_wrist_force_n`, `right_wrist_torque_nm`; `None` = not reported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_wrist: Option<WristLoad>,
+}
+
+impl Sensors {
+    /// An arm's wrist force reading, when the robot reported one.
+    #[must_use]
+    pub const fn wrist(&self, arm: Arm) -> Option<&WristLoad> {
+        match arm {
+            Arm::Left => self.left_wrist.as_ref(),
+            Arm::Right => self.right_wrist.as_ref(),
+        }
+    }
 }
 
 /// The routine's own caption of what it is doing (e.g. "grasp: approach").

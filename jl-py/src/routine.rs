@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use jl_core::{
     Arm, ErrorCounts, ErrorKind, Joints, Note, Plane, Points, Routine, RoutineError, RoutineReply, RoutineRequest,
-    RoutineResult, StationId, Transform, Yaw,
+    RoutineResult, StationId, TouchReply, TouchRequest, Transform, Yaw,
 };
 use jl_r1::{
     CandidateFilters, CollisionSpec, Detection, DynamicSpec, GraspCandidate, IgnoreEnv, SphereHit, SphereSearch,
@@ -648,9 +648,11 @@ impl TransferRoutine for PyRoutine {
     }
 }
 
-impl Routine for PyRoutine {
-    fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
-        let wire = serde_json::to_string(req).map_err(|e| {
+impl PyRoutine {
+    /// One request over the bridge (`handle(sup, request_json) -> reply_json`): the reply as JSON, or the routine's
+    /// error (`{"kind": "error", ...}`), counted.
+    fn handle(&self, wire: Result<String, serde_json::Error>) -> RoutineResult<serde_json::Value> {
+        let wire = wire.map_err(|e| {
             self.link.count(ErrorKind::Wire);
             RoutineError::Wire(e.to_string())
         })?;
@@ -662,11 +664,7 @@ impl Routine for PyRoutine {
             };
             b.bind(py).call_method1("handle", (sup, wire))?.extract::<String>()
         })?;
-        let wire_err = |e: serde_json::Error| {
-            self.link.count(ErrorKind::Wire);
-            RoutineError::Wire(format!("bridge reply: {e}"))
-        };
-        let value: serde_json::Value = serde_json::from_str(&reply).map_err(wire_err)?;
+        let value: serde_json::Value = serde_json::from_str(&reply).map_err(|e| self.reply_err(&e))?;
         if value.get("kind").and_then(serde_json::Value::as_str) == Some("error") {
             self.link.count(ErrorKind::Bridge);
             let why = value
@@ -675,7 +673,25 @@ impl Routine for PyRoutine {
                 .unwrap_or("the routine raised");
             return Err(RoutineError::Raised(why.to_owned()));
         }
-        serde_json::from_value(value).map_err(wire_err)
+        Ok(value)
+    }
+
+    fn reply_err(&self, e: &serde_json::Error) -> RoutineError {
+        self.link.count(ErrorKind::Wire);
+        RoutineError::Wire(format!("bridge reply: {e}"))
+    }
+}
+
+impl Routine for PyRoutine {
+    fn bridge(&mut self, req: &RoutineRequest) -> RoutineResult<RoutineReply> {
+        let value = self.handle(serde_json::to_string(req))?;
+        serde_json::from_value(value).map_err(|e| self.reply_err(&e))
+    }
+
+    /// The wrist requests travel on the same bridge (`bridge.py` hands them to the supervisor's `touch.call`).
+    fn touch(&mut self, req: &TouchRequest) -> RoutineResult<TouchReply> {
+        let value = self.handle(serde_json::to_string(req))?;
+        serde_json::from_value(value).map_err(|e| self.reply_err(&e))
     }
 }
 

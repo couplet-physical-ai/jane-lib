@@ -17,6 +17,9 @@ Two routine families are served:
 A filter set made for one step of a box routine applies only while the routine is at that step.
 
 `ask_look` (the look skill, D61) is answered by the supervisor's `look`, whatever the family: no answer without it.
+The wrist requests (jl-core `TouchRequest`: wrist_force, zero_wrist, move_until_contact, press_and_slide,
+spiral_search) are the supervisor's own typed wire, `sup.touch.call`; a supervisor without a wrist reading answers each
+with {"kind": <op>, "ok": false, "reason": "no wrist reading"}.
 """
 from __future__ import annotations
 
@@ -39,6 +42,8 @@ def handle(sup, text: str) -> str:
 
 def call(sup, req: dict) -> dict:
     op = str(req.get("op", ""))
+    if op in ("wrist_force", "zero_wrist", "move_until_contact", "press_and_slide", "spiral_search"):
+        return sup.touch.call(req) if hasattr(sup, "touch") else {"kind": op, "ok": False, "reason": "no wrist reading"}
     fn = _OPS.get(op)
     if fn is None:
         return {"kind": "error", "reason": f"unknown request {op}"}
