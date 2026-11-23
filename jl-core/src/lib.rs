@@ -30,8 +30,8 @@
 //!   place per library (`jl_skills::failures`, `jl_r1::cluster`).
 //!
 //! The [`Routine`] trait is what the robot's routine exposes to a library at run time: typed requests and their
-//! replies ([`bridge`]). The Python shim (`jl-py`) implements it over the live routine; no library code touches
-//! Python.
+//! replies ([`bridge`]), and the wrist force reading and force moves ([`touch`], [`Routine::touch`]). The Python
+//! shim (`jl-py`) implements it over the live routine; no library code touches Python.
 #![forbid(unsafe_code)]
 
 pub mod answer;
@@ -45,6 +45,7 @@ pub mod obs;
 pub mod point;
 pub mod prob;
 pub mod routine;
+pub mod touch;
 pub mod units;
 
 pub use answer::{
@@ -70,6 +71,10 @@ pub use point::{
 };
 pub use prob::{Band, Prob};
 pub use routine::{Detached, Routine, RoutineError, RoutineResult, StationId};
+pub use touch::{
+    ContactMove, MoveUntilContact, PressAndSlide, SlideMove, SpiralMove, SpiralSearch, TouchAsk, TouchReply,
+    TouchRequest, WristForce, WristLoad, WristReading, WristZeroed, ZeroWrist,
+};
 pub use units::{Metres, Radians, Seconds};
 
 /// A value outside the domain of a jl-core newtype (a probability outside `[0, 1]`, a frame whose pixel count does not

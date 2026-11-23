@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{AskError, Request, RoutineReply, RoutineRequest};
+use crate::touch::{TouchAsk, TouchReply, TouchRequest};
 
 /// A failed routine call.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -85,6 +86,31 @@ pub trait Routine {
         let req: RoutineRequest = q.into();
         let op = req.op();
         let reply = self.bridge(&req).map_err(|error| AskError::Routine { op, error })?;
+        let got = reply.kind();
+        Q::reply(reply).ok_or(AskError::UnexpectedReply { op, got })
+    }
+
+    /// One wrist request: the force reading or a force move (see [`crate::touch`]). A routine with no wrist reading
+    /// behind it fails every one (the default).
+    ///
+    /// # Errors
+    /// The routine raised, or it has no wrist reading.
+    fn touch(&mut self, req: &TouchRequest) -> RoutineResult<TouchReply> {
+        Err(RoutineError::Unsupported(format!("{}: no wrist reading", req.op())))
+    }
+
+    /// A wrist request with its typed reply (see [`crate::touch::TouchAsk`]).
+    ///
+    /// # Errors
+    /// [`AskError::Routine`]: the routine raised or has no wrist reading; [`AskError::UnexpectedReply`]: it answered
+    /// with a reply of another kind.
+    fn ask_touch<Q: TouchAsk>(&mut self, q: Q) -> Result<Q::Reply, AskError>
+    where
+        Self: Sized,
+    {
+        let req: TouchRequest = q.into();
+        let op = req.op();
+        let reply = self.touch(&req).map_err(|error| AskError::Routine { op, error })?;
         let got = reply.kind();
         Q::reply(reply).ok_or(AskError::UnexpectedReply { op, got })
     }

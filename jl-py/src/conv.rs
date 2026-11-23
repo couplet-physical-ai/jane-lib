@@ -1,8 +1,8 @@
 //! Conversions between the supervisor's Python values and jl-core types.
 
 use jl_core::{
-    AcceptAnswer, AcceptVerdict, Action, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames,
-    HoldAnswer, MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Step, Verdict,
+    AcceptAnswer, AcceptVerdict, Action, Arm, ArmSensors, Attempt, AttemptRecord, Channels, Decision, Frame, Frames,
+    HoldAnswer, MonitorAnswer, MonitorChoice, Note, Prob, SensorValue, Sensors, Step, Verdict, WristLoad,
 };
 use numpy::{PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -268,6 +268,27 @@ fn arm_sensors(d: &Bound<'_, PyDict>, [opening, effort, closed, moving]: ArmKeys
     }
 }
 
+fn opt_vec(d: &Bound<'_, PyDict>, key: &str) -> Option<Vec<f64>> {
+    d.get_item(key)
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_none())
+        .and_then(|v| v.extract::<Vec<f64>>().ok())
+}
+
+/// One wrist's force reading (`<arm>_wrist_force_n`, `<arm>_wrist_torque_nm`: `[x, y, z]`), when reported.
+fn wrist(d: &Bound<'_, PyDict>, arm: Arm) -> Option<WristLoad> {
+    let (force, torque) = WristLoad::keys(arm);
+    WristLoad::from_values(&opt_vec(d, force)?, opt_vec(d, torque).as_deref())
+}
+
+fn is_wrist_key(key: &str) -> bool {
+    Arm::BOTH.into_iter().any(|a| {
+        let (f, t) = WristLoad::keys(a);
+        key == f || key == t
+    })
+}
+
 /// The sensor block.
 pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
     let Ok(d) = obj.cast::<PyDict>() else {
@@ -276,11 +297,13 @@ pub(crate) fn sensors(obj: &Bound<'_, PyAny>) -> Sensors {
     let mut s = Sensors {
         left: arm_sensors(d, LEFT_KEYS),
         right: arm_sensors(d, RIGHT_KEYS),
+        left_wrist: wrist(d, Arm::Left),
+        right_wrist: wrist(d, Arm::Right),
         ..Sensors::default()
     };
     for (k, v) in d.iter() {
         let Ok(key) = k.extract::<String>() else { continue };
-        if LEFT_KEYS.contains(&key.as_str()) || RIGHT_KEYS.contains(&key.as_str()) {
+        if LEFT_KEYS.contains(&key.as_str()) || RIGHT_KEYS.contains(&key.as_str()) || is_wrist_key(&key) {
             continue;
         }
         let val = match to_json(&v) {
@@ -312,7 +335,7 @@ pub(crate) fn verdict(obj: &Bound<'_, PyAny>) -> Verdict {
     let mut m = json_object(obj);
     let arm = m
         .remove("arm")
-        .and_then(|v| v.as_str().and_then(|s| jl_core::Arm::parse(s).ok()));
+        .and_then(|v| v.as_str().and_then(|s| Arm::parse(s).ok()));
     let reason = match m.remove("reason") {
         Some(Value::String(s)) => Some(s),
         Some(Value::Null) | None => None,
