@@ -1,4 +1,36 @@
-# jane-lib: the bench library in Rust
+# jane-lib
+
+Jane's fast layer: the Rust library (with a Python shim) that Jane's supervisor asks at every monitor tick, hold,
+inline check and decision point. The whole system, the controller around this library and the experiment's report
+are in [couplet-physical-ai/jane-hegemon](https://github.com/couplet-physical-ai/jane-hegemon).
+
+**Status:** research code, published as it stood when the experiment ended (December 2026). It is not maintained as a
+product and has no releases. Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+## Quickstart
+
+Needs Linux (x86_64 or aarch64), [rustup](https://rustup.rs) and Python 3.10 or newer. The toolchain (Rust 1.99.0
+with clippy and rustfmt) is pinned in `rust-toolchain.toml`; rustup installs it on first use.
+
+```bash
+cargo test --workspace                     # the Rust crates
+cargo build -p jl-py --release             # the Python extension (PyO3, abi3): target/release/libjane_lib.so
+mkdir -p shim && cp target/release/libjane_lib.so shim/jane_lib.abi3.so
+(cd shim && python3 -c 'import jane_lib, json; print(json.dumps(jane_lib.build_info()))')
+
+python3 -m pip install numpy pillow pytest
+bash ops/ci.sh check                       # everything CI runs (below)
+```
+
+`ops/ci.sh check` runs fmt, clippy at max, the workspace tests, the vocabulary check, the PTX check, then builds the
+extension and runs the shim tests, the decision replay on the committed fixture and the Python tests. It downloads
+torchvision's published ResNet-18 weights from download.pytorch.org once per run (converted without torch); tests
+that need torch skip when it is not installed. No GPU or CUDA toolkit is needed: the GPU checker loads the CUDA driver
+at run time and falls back to the CPU. `bash ops/ci.sh wheel` builds the stamped x86_64 extension (it pip-installs the
+pinned zig and cargo-zigbuild). CI is GitHub Actions (`.github/workflows/ci.yml`): `check`, `wheel` and a gitleaks
+scan. More on builds and tests: [`ops/README.md`](ops/README.md).
+
+## The library
 
 The robot's fast layer: the library the supervisor asks at every monitor tick, hold, inline check and decision
 point. It answers in microseconds from typed inputs, and only the robot's own Python stack stays Python.
@@ -56,7 +88,7 @@ cargo build -p jl-py --release                              # native extension (
 ops/build-ext.sh dist/x86_64                                # the shipped x86_64 abi3 extension, stamped (ops/README.md)
 ```
 
-CI runs all of it on Roadrunner (`.woodpecker/ci.yaml` → `ops/ci.sh`); check builds with `gh rr status`.
+CI runs all of it on GitHub Actions (`.github/workflows/ci.yml` → `ops/ci.sh check` and `ops/ci.sh wheel`).
 
 ## Packages: loader name, version and build
 

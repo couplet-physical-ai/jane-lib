@@ -1,0 +1,24 @@
+jane-lib
+Copyright 2026 Exowatt, Inc.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components
+----------------------
+
+ResNet-18 weights (torchvision, IMAGENET1K_V1, resnet18-f37072fd.pth)
+  BSD-3-Clause, Copyright (c) Soumith Chintala 2016, All rights reserved.
+  https://github.com/pytorch/vision/blob/main/LICENSE
+  Not included in this repository. ops/fetch-backbone.py downloads them at build/test time from
+  https://download.pytorch.org/models/resnet18-f37072fd.pth, checks their sha256 and converts them to
+  safetensors locally. They are not redistributed here. The model architecture the checker implements is
+  ResNet-18 (He et al., "Deep Residual Learning for Image Recognition", 2015).
+
+Rust crates and Python packages used as dependencies (listed in Cargo.lock, and numpy, pillow and pytest for the
+tests) are fetched by cargo and pip under their own licenses and are not vendored in this repository.
+
+Files of Exowatt's own, under the Apache License, Version 2.0 like the rest of this repository:
+  - models/hand_r1.json: the round-1 logistic head (and band) over the backbone's features, fitted by Exowatt.
+  - jl-gpu/kernels/backbone.cu and the generated jl-gpu/kernels/backbone.ptx.
+  - ops/tests/fixtures/ and jl-skills/tests/fixtures/: camera frames, decision points and cases recorded or
+    written by Exowatt.

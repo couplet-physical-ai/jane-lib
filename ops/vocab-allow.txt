@@ -1,0 +1,5 @@
+# Exceptions to the vocabulary check (ops/vocab-check.sh): PATH<TAB>EXACT PHRASE, one per line.
+# Each phrase is allowed only in its file, and only exactly as written; keep this list short.
+#
+# the public repository of the whole system, named in the README for readers of the published code
+README.md	couplet-physical-ai/jane-hegemon
