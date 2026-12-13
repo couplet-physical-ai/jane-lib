@@ -1,0 +1,21 @@
+[package]
+name = "jl-tasks"
+description = "Every task module linked into a build: the registry the shim asks, so no task name appears outside jl-tasks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+jl-core = { workspace = true }
+jl-skills = { workspace = true }
+jl-task-p4a = { workspace = true }
+
+[lints]
+workspace = true
