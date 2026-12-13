@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import pickle
 import struct
 import sys
+import time
 import urllib.request
 import zipfile
 from collections import OrderedDict
@@ -105,6 +107,21 @@ def write_safetensors(tensors: dict[str, np.ndarray], path: Path) -> None:
     path.write_bytes(struct.pack("<Q", len(h)) + h + b"".join(blobs))
 
 
+def download(url: str, attempts: int = 5) -> bytes:
+    """GET url, retrying transient failures (network errors, HTTP 5xx / 429) with a growing pause."""
+    for i in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - a fixed https URL
+                return r.read()
+        except (OSError, http.client.HTTPException) as e:  # URLError, timeouts, resets, short reads
+            code = getattr(e, "code", None)
+            if i == attempts or (code is not None and code < 500 and code != 429):
+                raise
+            print(f"{url}: {e}; retry {i}/{attempts - 1} in {5 * i} s", file=sys.stderr)
+            time.sleep(5 * i)
+    raise AssertionError("unreachable")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
@@ -114,8 +131,7 @@ def main() -> int:
     if a.src:
         raw = a.src.read_bytes()
     else:
-        with urllib.request.urlopen(URL, timeout=120) as r:  # noqa: S310 - a fixed https URL
-            raw = r.read()
+        raw = download(URL)
     got = hashlib.sha256(raw).hexdigest()
     if not a.print_sha and got != PTH_SHA256:
         print(f"{URL}: sha256 {got}, want {PTH_SHA256}", file=sys.stderr)
