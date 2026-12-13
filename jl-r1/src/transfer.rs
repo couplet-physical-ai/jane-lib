@@ -4,10 +4,10 @@
 //! filters.
 //!
 //! Round 1 calls these directly, as the Python original does; the port keeps them so the decisions stay the
-//! original's (the overseer's ruling on M8 / M9: the faithful port keeps its own adapter, the generic library uses the
-//! request protocol only). The Python shim implements it over the live routine instance; [`Detached`] fails every call.
-//! Values the routine owns and the library only passes back (poses, the arm-choice arguments, height maps) are opaque
-//! associated types.
+//! original's (the design review's ruling on M8 / M9: the faithful port keeps its own adapter, the generic library
+//! uses the request protocol only). The Python shim implements it over the live routine instance; [`Detached`] fails
+//! every call. Values the routine owns and the library only passes back (poses, the arm-choice arguments, height
+//! maps) are opaque associated types.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

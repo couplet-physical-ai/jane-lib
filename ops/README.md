@@ -1,20 +1,22 @@
 # ops: building and checking jane-lib
 
-Operations, not library code: the devbox caps, the reproducible extension build, the GPU kernels' PTX, the checker's
+Operations, not library code: local build settings, the reproducible extension build, the GPU kernels' PTX, the checker's
 backbone weights, and the tests that need Python (the shim, the decision replay, checker parity). The whole repository,
 `ops/` included, passes the vocabulary check (`bash ops/vocab-check.sh`); the list itself is kept encoded
 (`ops/vocabulary.b64`), and `--same-as FILE` checks it against its owner's plain copy.
 
-## Devbox (aarch64, <= 4 cores / 8 GB)
+## Small build machines (the library was developed on an aarch64 box capped at 4 cores / 8 GB)
 
 ```bash
-source ops/devbox-env.sh                     # CARGO_HOME / CARGO_TARGET_DIR / zig cache in ../jlib-cache, 4 jobs
+source ops/env.sh                            # CARGO_HOME / CARGO_TARGET_DIR / zig cache in ../jlib-cache, 4 jobs
 JL_TIMEOUT=1200 ops/capped.sh cargo clippy --workspace --all-targets -- -D warnings
 JL_TIMEOUT=1200 ops/capped.sh cargo test --workspace
 ```
 
-`ops/capped.sh` refuses to start below 16 GB available and runs the command in a
-`systemd-run --user --scope -p CPUQuota=400% -p MemoryMax=8G` scope under `timeout`.
+`ops/env.sh` only sets defaults (each can be overridden from the environment). `ops/capped.sh` refuses to start
+below 16 GB available (`JL_MIN_FREE_GB`) and runs the command in a
+`systemd-run --user --scope -p CPUQuota=400% -p MemoryMax=8G` scope under `timeout`. Neither is needed for a plain
+`cargo test --workspace`.
 
 ## The shipped extension (x86_64, reproducible, stamped)
 
@@ -68,7 +70,7 @@ answers from its cache, 2,500 calls, p50):
 
 | machine | top camera only | three cameras (the supervisor's `top`, `wrist_l`, `wrist_r`) |
 |---|---|---|
-| devbox (aarch64) | 0.026 -> 0.045 ms (+0.019) | +0.075 ms |
+| aarch64 dev machine | 0.026 -> 0.045 ms (+0.019) | +0.075 ms |
 | g7.8xlarge host CPU (x86_64, the lanes) | 0.029 -> 0.081 ms (+0.052) | 0.030 -> 0.266 ms (+0.236) |
 
 The supervisor asks every 1/3 s, so three cameras cost 0.07 % of a tick. Reusing the copy buffers between calls
@@ -80,7 +82,7 @@ Measured on the replay fixture's 229 top frames (`python/tests/test_checker.py` 
 
 | pair | max abs diff P(hand) | max abs diff features | same side of every edge |
 |---|---|---|---|
-| generic-py CPU vs compiled CPU (devbox, x86) | 6.3e-6, 3.7e-6 | 5e-6, 8.6e-6 | 229 / 229 |
+| generic-py CPU vs compiled CPU (aarch64 dev machine, x86) | 6.3e-6, 3.7e-6 | 5e-6, 8.6e-6 | 229 / 229 |
 | generic-py GPU, full fp32 (`fp32_forward`) vs compiled GPU | 1.3e-5 | 1.5e-5 | 229 / 229 |
 | generic-py GPU, TF32 (torch's default, before `fp32_forward`) vs compiled GPU | 3.7e-3 | 4.9e-3 | 229 / 229 |
 | compiled GPU vs compiled CPU | 3.9e-6 | 4.2e-6 | 229 / 229 |
@@ -96,7 +98,7 @@ difference is that of two fp32 convolution codes; the compiled GPU path is bit-i
 
 ## GPU check (on a GPU box)
 
-CI has no GPU. `ops/tests/gpu_check.py --shim DIR --models DIR` runs on a lane box: the checker loads on the GPU and
+CI has no GPU. `ops/tests/gpu_check.py --shim DIR --models DIR` runs on a GPU box: the checker loads on the GPU and
 on the CPU in one process, every fixture frame goes through both, and it passes when the features and P(hand)
 differ by at most 1e-5, every confident / pause choice agrees, and the GPU checker ran every forward on the GPU with
 no fallback (`gpu_failures == 0`). Exit 0 pass, 1 fail, 3 no usable GPU. Measured on a g7 (RTX PRO 4500 Blackwell):
@@ -105,13 +107,14 @@ the extension is installed (that wiring lives with those gates, outside this rep
 
 ## Reproducible builds
 
-- Two builds of one commit on the devbox in different source directories and fresh target directories give the same
+- Two builds of one commit on one machine in different source directories and fresh target directories give the same
   `so_sha256` (9a0962b: `5a2d3841…`). No build-directory path reaches the file: `ops/so-digest.py FILE.so` lists
   the embedded path prefixes (`/cargo/registry/…`, `/rustc/<hash>/…`, `/jane-lib/…` after the remaps).
-- CI's wheel of the same commit differs (`b6f5fa8b…`, same build id). The wheel step prints `ops/so-digest.py`
-  (per-section sha256 and paths) so the differing sections can be read off against a local build; the likely causes
-  are CI's crate cache (`kache`, restoring crates compiled elsewhere) or its registry path. Until that is closed, a
-  package's bytes are those of the host that built it, recorded in `build.json` (`so_sha256`, `build_id`).
+- The original CI's wheel of the same commit differed (`b6f5fa8b…`, same build id). The wheel step prints
+  `ops/so-digest.py` (per-section sha256 and paths) so the differing sections can be read off against a local build;
+  the likely causes were that CI's crate cache (restoring crates compiled elsewhere) or its registry path. This was
+  never closed: a package's bytes are those of the host that built it, recorded in `build.json` (`so_sha256`,
+  `build_id`).
 - `SOURCE_DATE_EPOCH` is the commit time when the build has `.git`, else whatever the caller passes, else `null` in
   `build.json` (CI has no commit time). Nothing in the build reads it, so the bytes do not depend on it.
 
@@ -141,7 +144,8 @@ The fixture (`ops/tests/fixtures/replay/`): 11 P4a cells of the train block from
 
 ## CI
 
-Roadrunner (Woodpecker + Dagger), `.woodpecker/ci.yaml`: every push to main and every pull request runs `rust`
-(fmt, clippy at max, the workspace tests, the vocabulary check and its self-test, the PTX check, then the native
-extension with the shim tests and the fixture replay) and `wheel` (the stamped x86_64 extension by
-`ops/build-ext.sh`). Check builds with `gh rr status` / `gh rr watch` / `gh rr logs`.
+GitHub Actions, `.github/workflows/ci.yml`, on GitHub-hosted `ubuntu-latest` runners (x86_64): every push and every
+pull request runs `check` (`bash ops/ci.sh check`: fmt, clippy at max, the workspace tests, the vocabulary check and
+its self-test, the PTX check, then the native extension with the shim tests, the fixture replay and the Python
+tests), `wheel` (`bash ops/ci.sh wheel`: the stamped x86_64 extension by `ops/build-ext.sh`, its glibc floor and an
+import) and `gitleaks` (a secret scan of the whole history). Python packages for `check`: numpy, pillow, pytest.

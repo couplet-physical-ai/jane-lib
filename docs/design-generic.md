@@ -252,7 +252,7 @@ build counts all of it itself.
   0.65 (the supervisor's hand gate) it answers a hand (PAUSE, P(PAUSE) = hand). In between it gives no answer. The
   reason is the supervisor's semantics: with no slower layer it applies an unsure answer like a sure one. With a
   slower layer, that layer is asked instead. ABORT_STAGE is never answered (the logs hold too few aborts to learn from).
-- **hold answers an unsure hand as it reads, not confident: a deliberate exception** (the overseer's ruling, review pass 1).
+- **hold answers an unsure hand as it reads, not confident: a deliberate exception** (the design review's ruling, pass 1).
   - A hold starts only after a sure hand.
   - With no slower layer, the supervisor keeps the arm waiting while the answered hand is at or above its clear gate
     (0.3; up to 8 s), which is round-1's rule. With a slower layer, that layer is asked.

@@ -2,7 +2,7 @@
 
     python ops/tests/gpu_check.py --shim DIR --models DIR [--fixture DIR] [--json OUT] [--tol 1e-5]
 
-Run it on a box with an NVIDIA GPU (the lanes' g7). In one process, the checker loads twice from the same models
+Run it on a box with an NVIDIA GPU (e.g. an AWS g7 instance). In one process, the checker loads twice from the same models
 (JL_CHECKER_DEVICE=gpu, then cpu) with reuse off, and each fixture frame goes through both. It passes when:
 
 - the GPU checker is on the GPU, answered every frame there (gpu_forwards == frames) and never fell back

@@ -36,7 +36,7 @@ num-traits = { version = "0.2", default-features = false, features = ["std"] }
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 numpy = "0.30"
 
-# Clippy at maximum (jl brief, "Quality, in place of the proofs"). Every crate inherits this table with
+# Clippy at maximum (design brief, "Quality, in place of the proofs"). Every crate inherits this table with
 # `[lints] workspace = true`. Every `allow` below or in the code carries its reason.
 [workspace.lints.rust]
 unsafe_code = "deny"            # and `#![forbid(unsafe_code)]` in every crate root except jl-py
@@ -51,7 +51,7 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
-# restriction lints named by the brief
+# restriction lints named by the design brief
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
